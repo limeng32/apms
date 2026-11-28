@@ -88,7 +88,8 @@
                       class="rk-row rk-row-clickable md-row"
                       :class="{ 'is-selected': current && current.id === row.id }"
                       @click="handleRowClick(row)">
-                    <td class="col-athlete">
+                    <!-- 首列为 H5 显式入口：@click.stop 直连 openDetail（整行在触摸端被视口守卫屏蔽） -->
+                    <td class="col-athlete col-user" @click.stop="openDetail(row)">
                       <span class="md-name rk-row-link">{{ row.athleteName || '—' }}</span>
                       <GenderBadge :gender="row.athleteGender" :size="15" class="md-gender-ic"/>
                     </td>
@@ -185,8 +186,10 @@
       </div>
 
       <!-- ========== 医疗记录详情抽屉 ========== -->
-      <el-drawer v-model="drawerVisible" size="500px" :with-header="false" class="md-drawer-wrap" :style="drawerPanelStyle">
-        <div class="md-drawer" v-if="current">
+      <el-drawer v-model="drawerVisible" :size="drawerSize" :with-header="false" destroy-on-close
+                 class="md-drawer-wrap" :style="drawerPanelStyle">
+        <div class="md-drawer" v-if="current" v-drawer-swipe="handleSwipeClose">
+          <!-- 抽屉头（固定，不随内容滚动） -->
           <div class="md-drawer-head">
             <span class="md-drawer-avatar" :style="{ background: typeColor(current.recordType) }">
               {{ (current.athleteName || '?').charAt(0) }}
@@ -205,6 +208,8 @@
             </button>
           </div>
 
+          <!-- 内容体：独立纵向滚动，头部固定 -->
+          <div class="md-drawer-body">
           <div class="md-detail-banner" :style="bannerStyle(current.recordType)">
             <span class="md-type-chip md-type-chip-lg" :style="typeChipStyle(current.recordType)">
               {{ typeLabel(current.recordType) }}
@@ -250,6 +255,8 @@
             <button type="button" class="rk-btn rk-btn-sm rk-btn-danger" @click="handleDelete(current)"
                     v-hasPermi="['apms:medicalRecord:remove']">删除记录</button>
           </div>
+          </div>
+          <!-- /md-drawer-body -->
         </div>
       </el-drawer>
 
@@ -357,7 +364,9 @@ import { listAthlete } from '@/api/apms/athlete'
 import { getToken, isDemoMode } from '@/utils/auth'
 import { Plus, RefreshLeft, ArrowLeft, ArrowRight, Lock, UploadFilled, Close, Edit } from '@element-plus/icons-vue'
 import GenderBadge from '@/components/GenderBadge/index.vue'
-import { useDrawerOffset } from '@/utils/drawerOffset'
+import { useDrawerOffset, useDrawerSize } from '@/utils/drawerOffset'
+import { useDrawerHistory } from '@/utils/useDrawerHistory'
+import { vDrawerSwipe } from '@/utils/drawerSwipe'
 import { useTouchViewport } from '@/utils/touchViewport'
 import BodyMap from './components/BodyMap.vue'
 import ReadOnlyBlock from '@/components/ReadOnlyBlock/index.vue'
@@ -366,6 +375,8 @@ import { BODY_SITE_GROUPS, siteLabel } from './bodySites'
 const { proxy } = getCurrentInstance()
 
 const { drawerPanelStyle } = useDrawerOffset()
+// 窄屏全宽，桌面保持 500px
+const { drawerSize } = useDrawerSize('500px')
 
 const PAGE_SIZE = 10
 
@@ -528,6 +539,12 @@ listAthlete({ pageNum: 1, pageSize: 300 }).then(r => { athleteOptions.value = r.
 const { isTouchViewport } = useTouchViewport()
 const drawerVisible = ref(false)
 const current = ref(null)
+// H5：系统返回手势（左沿滑动/Android 返回键）优先关抽屉而非路由后退
+useDrawerHistory(drawerVisible)
+// H5：面板内向右跟手滑动关闭
+function handleSwipeClose() {
+  drawerVisible.value = false
+}
 function openDetail(row) {
   current.value = row
   drawerVisible.value = true
@@ -777,7 +794,7 @@ loadSiteStats()
   display: flex;
   align-items: center;
   gap: 14px;
-  margin: 4px 20px 0;
+  margin: 0 0 14px;
   padding: 14px 16px;
   background: var(--pm-bg, #f1f5f9);
   border: 1px solid var(--pm-tone, #94a3b8);
@@ -973,21 +990,33 @@ loadSiteStats()
   color: $rk-text-3;
 }
 
-/* ===== 医疗详情抽屉 ===== */
+/* ===== 医疗详情抽屉（teleport 到 body：固定头 + 内容体独立滚动） ===== */
 .md-drawer {
   display: flex;
   flex-direction: column;
   height: 100%;
-  padding: 18px 0 20px;
-  overflow-y: auto;
+  background: $rk-canvas;
+  overflow: hidden;
 }
 .md-drawer-head {
+  flex: none;
   display: flex;
   align-items: flex-start;
   gap: 12px;
-  padding: 0 20px 14px;
-  margin-bottom: 12px;
+  padding: 16px 20px;
+  background: #fff;
   border-bottom: 1px solid $rk-line;
+}
+.md-drawer-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  padding: 16px 20px 28px;
+}
+@media (max-width: 768px) {
+  .md-drawer-body { padding: 14px 14px 24px; }
 }
 .md-drawer-avatar {
   display: inline-flex;
@@ -1015,13 +1044,10 @@ loadSiteStats()
   cursor: pointer;
   &:hover { background: $rk-canvas; color: $rk-text-1; }
 }
-.md-drawer :deep(.md-remark),
-.md-drawer .md-remark { margin: 14px 20px 0; }
-.md-drawer .md-files-title { margin: 18px 20px 10px; }
-.md-drawer .md-file-list { margin: 0 20px; }
-.md-drawer .md-no-files { margin: 0 20px; }
-/* rk-drawer-foot 在本抽屉保留 20px 侧距（抽屉内容无横向 padding） */
-.md-drawer .md-drawer-foot { margin-left: 20px; margin-right: 20px; }
+.md-drawer .md-remark { margin-top: 14px; }
+.md-drawer .md-files-title { margin-top: 18px; }
+/* 侧距统一由 .md-drawer-body 的 padding 承担，区块不再自带横向 margin */
+.md-drawer .md-drawer-foot { margin-left: 0; margin-right: 0; }
 @media (max-width: 1279px) {
   .md-main-grid { --rk-split-l: 1fr; --rk-split-r: 1fr; }
 }
@@ -1081,5 +1107,7 @@ loadSiteStats()
 <style lang="scss">
 .el-drawer.md-drawer-wrap .el-drawer__body {
   padding: 0;
+  /* 横向滚动只允许发生在抽屉内部容器，drawer body 仅承担纵向滚动 */
+  overflow-x: hidden;
 }
 </style>
