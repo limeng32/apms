@@ -4135,7 +4135,7 @@ export const medicals = [
     "institution": "队医室",
     "recordDate": "2026-10-03",
     "recordType": "injury",
-    "bodySite": "LOW_BACK",
+    "bodySite": "LOWER_BACK",
     "remark": "大力量训练后腰部酸胀，建议降量观察 1 周。",
     "title": "腰背肌筋膜劳损",
     "updateBy": null,

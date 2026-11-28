@@ -1181,7 +1181,7 @@ test('H11b', '伤病部位：部位统计聚合/闭环口径/部位筛选/录入
   reset()
   // 蓝本 injury/surgery 部位：
   // 2024 旧伤 4 部位（THIGH_BACK_R/WRIST_L 活跃旧口径、KNEE_R/ANKLE_L 已康复）+
-  // 近期新增 THIGH_R/ANKLE_R/LOW_BACK（活跃）与 KNEE_R(活跃)/ANKLE_L（injury+rehab 闭环），
+  // 近期新增 THIGH_R/ANKLE_R/LOWER_BACK（活跃）与 KNEE_R(活跃)/ANKLE_L（injury+rehab 闭环），
   // range=all 去重后共 7 个部位
   const all = call('get', '/apms/medical-record/site-stats', { range: 'all' })
   expect200(all, 'site-stats 200')
@@ -1193,12 +1193,12 @@ test('H11b', '伤病部位：部位统计聚合/闭环口径/部位筛选/录入
   assertEq(bySite.KNEE_R.total, 2); assertEq(bySite.KNEE_R.active, 1, '右膝：一新一旧，仅新伤活跃')
   // ANKLE_L：2024 旧伤 1 条已康复 + 2026 新伤有康复复评 → total 2、active 0
   assertEq(bySite.ANKLE_L.total, 2); assertEq(bySite.ANKLE_L.active, 0, '左踝：两条均已康复')
-  assertEq(bySite.LOW_BACK.active, 1, '腰背：近期活跃')
+  assertEq(bySite.LOWER_BACK.active, 1, '腰背：近期活跃')
   // 近 12 个月（mock 以当前日期回看；近期蓝本 4 条活跃伤病的部位）
   const y1 = call('get', '/apms/medical-record/site-stats', { range: '12m' })
   expect200(y1)
   const y1Active = y1.data.reduce((n, x) => n + x.active, 0)
-  assertEq(y1Active, 4, '近 12 个月活跃 4 例（KNEE_R/THIGH_R/ANKLE_R/LOW_BACK 各 1）')
+  assertEq(y1Active, 4, '近 12 个月活跃 4 例（KNEE_R/THIGH_R/ANKLE_R/LOWER_BACK 各 1）')
   // 部位筛选
   const filtered = call('get', '/apms/medical-record/list', { pageSize: '10', bodySite: 'KNEE_R' })
   expect200(filtered); assert(filtered.rows.length === 2 && filtered.rows.every(r => r.bodySite === 'KNEE_R'), 'bodySite 精确筛选 2 条')

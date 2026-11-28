@@ -19,12 +19,15 @@
         <result column="a_name"        property="athleteName"/>
         <result column="a_gender"      property="athleteGender"/>
         <result column="dept_name"     property="athleteTeam"/>
+        <result column="athlete_age"   property="athleteAge"/>
     </resultMap>
 
     <sql id="selectVo">
         SELECT r.id, r.athlete_id, r.record_type, r.body_site, r.record_date, r.institution,
                r.title, r.remark, r.create_by, r.create_time,
-               a.name AS a_name, a.gender AS a_gender, d.dept_name
+               a.name AS a_name, a.gender AS a_gender, d.dept_name,
+               CASE WHEN a.birthday IS NULL THEN NULL
+                    ELSE TIMESTAMPDIFF(YEAR, a.birthday, CURDATE()) END AS athlete_age
         FROM apms_medical_record r
         LEFT JOIN apms_athlete a ON r.athlete_id = a.athlete_id
         LEFT JOIN sys_dept d     ON a.primary_team_id = d.dept_id

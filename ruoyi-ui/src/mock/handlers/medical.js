@@ -11,7 +11,7 @@ import { daysAgo } from '../clock'
 function athleteMeta(id) {
   const a = getDb().athletes.find(x => String(x.athleteId) === String(id))
   return a
-    ? { athleteName: a.name, athleteGender: a.gender, athleteTeam: a.teamName }
+    ? { athleteName: a.name, athleteGender: a.gender, athleteTeam: a.teamName, athleteAge: a.age ?? null }
     : {}
 }
 
@@ -52,7 +52,10 @@ export const medicalHandlers = [
 
   route('get', '/apms/medical-record/list', (ctx) => {
     const q = ctx.query
-    return pageRows(getDb().medicals, q, [
+    // 读取时装饰 JOIN 派生字段（姓名/性别/队伍/年龄），与后端 Mapper 同口径；
+    // athleteMeta 在前、行数据在后，夹具/已持久化字段优先，仅回填缺失的 athleteAge 等
+    const decorated = getDb().medicals.map(r => ({ ...athleteMeta(r.athleteId), ...r }))
+    return pageRows(decorated, q, [
       { key: 'athleteId', value: q.athleteId },
       { key: 'recordType', value: q.recordType },
       { key: 'bodySite', value: q.bodySite },
@@ -99,6 +102,7 @@ export const medicalHandlers = [
     const row = getDb().medicals.find(r => String(r.id) === ctx.params.id)
     if (!row) return { code: 601, msg: '记录不存在' }
     const files = getDb().medicalFiles.filter(f => String(f.recordId) === ctx.params.id)
-    return detail({ ...row, files })
+    // 同样装饰运动员派生字段，避免 loadDetail 刷新后头像年龄丢失变灰
+    return detail({ ...athleteMeta(row.athleteId), ...row, files })
   })
 ]

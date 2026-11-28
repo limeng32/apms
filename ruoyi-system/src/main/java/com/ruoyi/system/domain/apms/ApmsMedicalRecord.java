@@ -26,6 +26,8 @@ public class ApmsMedicalRecord extends BaseEntity {
     private String athleteName;
     private String athleteGender;
     private String athleteTeam;
+    /** 运动员周岁年龄（联 apms_athlete.birthday 现算，仅用于前端年龄组头像配色） */
+    private Integer athleteAge;
 
     // 聚合
     private List<ApmsMedicalFile> files;
@@ -63,6 +65,8 @@ public class ApmsMedicalRecord extends BaseEntity {
     public void setAthleteGender(String g) { this.athleteGender = g; }
     public String getAthleteTeam() { return athleteTeam; }
     public void setAthleteTeam(String t) { this.athleteTeam = t; }
+    public Integer getAthleteAge() { return athleteAge; }
+    public void setAthleteAge(Integer athleteAge) { this.athleteAge = athleteAge; }
     public List<ApmsMedicalFile> getFiles() { return files; }
     public void setFiles(List<ApmsMedicalFile> files) { this.files = files; }
 }

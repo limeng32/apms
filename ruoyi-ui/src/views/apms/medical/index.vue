@@ -88,10 +88,21 @@
                       class="rk-row rk-row-clickable md-row"
                       :class="{ 'is-selected': current && current.id === row.id }"
                       @click="handleRowClick(row)">
-                    <!-- 首列为 H5 显式入口：@click.stop 直连 openDetail（整行在触摸端被视口守卫屏蔽） -->
+                    <!-- 首列：花名册 rk-person 风格（年龄色姓氏圆头像 + 主名/副行），
+                         H5 下同为显式入口：@click.stop 直连 openDetail（整行在触摸端被视口守卫屏蔽） -->
                     <td class="col-athlete col-user" @click.stop="openDetail(row)">
-                      <span class="md-name rk-row-link">{{ row.athleteName || '—' }}</span>
-                      <GenderBadge :gender="row.athleteGender" :size="15" class="md-gender-ic"/>
+                      <div class="rk-person">
+                        <span class="rk-avatar md-avatar" :style="{ background: ageAvatarColor(row.athleteAge) }">
+                          {{ (row.athleteName || '?').charAt(0) }}
+                        </span>
+                        <div class="rk-person-meta">
+                          <span class="rk-person-main">
+                            {{ row.athleteName || '—' }}
+                            <GenderBadge :gender="row.athleteGender" :size="14"/>
+                          </span>
+                          <span class="rk-person-sub">{{ row.athleteTeam || '无队伍' }} · #{{ row.athleteId }}</span>
+                        </div>
+                      </div>
                     </td>
                     <td class="text-center col-type">
                       <span class="md-type-chip" :style="typeChipStyle(row.recordType)">
@@ -191,7 +202,7 @@
         <div class="md-drawer" v-if="current" v-drawer-swipe="handleSwipeClose">
           <!-- 抽屉头（固定，不随内容滚动） -->
           <div class="md-drawer-head">
-            <span class="md-drawer-avatar" :style="{ background: typeColor(current.recordType) }">
+            <span class="md-drawer-avatar" :style="{ background: ageAvatarColor(current.athleteAge) }">
               {{ (current.athleteName || '?').charAt(0) }}
             </span>
             <div class="md-drawer-id">
@@ -371,6 +382,7 @@ import { useTouchViewport } from '@/utils/touchViewport'
 import BodyMap from './components/BodyMap.vue'
 import ReadOnlyBlock from '@/components/ReadOnlyBlock/index.vue'
 import { BODY_SITE_GROUPS, siteLabel } from './bodySites'
+import { ageAvatarColor } from '@/utils/athleteAvatar'
 
 const { proxy } = getCurrentInstance()
 
@@ -396,7 +408,6 @@ const TYPE_META = {
   checkup:        { label: '体检', color: '#64748B', bg: '#F1F5F9' }
 }
 function typeLabel(t) { return TYPE_META[t]?.label || t || '—' }
-function typeColor(t) { return TYPE_META[t]?.color || '#64748B' }
 function typeChipStyle(t) {
   const m = TYPE_META[t]
   if (!m) return { color: '#64748B', background: '#F1F5F9' }
@@ -732,27 +743,21 @@ loadSiteStats()
 
 .md-select-athlete { width: 170px; }
 
-/* ===== 左：台账表 ===== */
-.md-table { min-width: 480px; }
-.col-athlete { width: 96px; }
+/* ===== 左：台账表（H5 不压缩列宽，在 .rk-table-scroll 内横滑；首列为花名册 rk-person 双行结构） ===== */
+.md-table { min-width: 620px; }
+.col-athlete { width: 200px; }
 .col-type { width: 72px; }
 .col-date { width: 88px; }
 .col-files { width: 52px; }
 .col-actions { width: 56px; }
+/* 表格内头像沿用 rk-avatar 圆形规范，尺寸与花名册台账一致 */
+.md-avatar { width: 34px; height: 34px; font-size: 14px; }
 
 .md-row { cursor: pointer; }
 .md-row.is-selected {
   background: $rk-brand-50;
   box-shadow: inset 3px 0 0 $rk-brand-600;
 }
-.md-name {
-  font-size: 13px;
-  font-weight: 500;
-  color: $rk-text-1;
-  margin-right: 5px;
-}
-.md-name { display: inline-flex; align-items: center; gap: 5px; }
-.md-gender-ic { flex: none; }
 .md-banner-meta .rk-soft-chip { display: inline-flex; align-items: center; gap: 4px; }
 .md-type-chip {
   display: inline-flex;
@@ -1087,6 +1092,18 @@ loadSiteStats()
   flex: none;
   padding-left: 20px;
   border-left: 1px solid $rk-line;
+}
+/* H5：左表单 + 右侧人体图改为纵向堆叠（全局 ruoyi.scss 已处理 el-col 单列/标签置顶，
+   本页自定义 flex 双栏需自行收口，否则表单被压成窄条、标签竖排、人体图溢出） */
+@media (max-width: 768px) {
+  .md-form-layout { flex-direction: column; gap: 16px; }
+  .md-form-pick {
+    width: 100%;
+    padding-left: 0;
+    padding-top: 16px;
+    border-left: none;
+    border-top: 1px solid $rk-line;
+  }
 }
 .md-form-pick-title {
   margin-bottom: 8px;
