@@ -771,7 +771,7 @@ loadStat()
 }
 .rw-badge-process { background: #eef2f7; border-color: #dbe3ee; color: #5b6b7f; }
 .rw-badge-info { background: #e8f1fe; border-color: #bfd9fb; color: #1d5bb8; }
-.rw-overdue-sub { margin-top: 4px; font-size: 11px; font-weight: 600; color: #b45309; }
+.rw-overdue-sub { margin-top: 4px; font-size: 11px; font-weight: 600; color: #b45309; white-space: nowrap; }
 .rw-score-zero { color: $rk-text-3; }
 
 .rw-chips { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -779,10 +779,16 @@ loadStat()
   display: inline-flex; align-items: center;
   padding: 2px 9px; border-radius: 8px; font-size: 12px;
   border: 1px solid transparent;
+  /* 药丸类任何宽度下折行都是缺陷（事故：窄列中文逐字竖排）；
+     表格在 .rk-table-scroll 内横滑，列宽不压缩，nowrap 桌面端零影响 */
+  white-space: nowrap;
+  flex: none;
 }
 .rw-factor-chip.is-health { background: #fef3e0; border-color: #f5d9a8; color: #b45309; }
 .rw-factor-chip.is-process { background: #eef2f7; border-color: #dbe3ee; color: #5b6b7f; }
 
+/* H5 不压缩列宽：保持桌面列宽在 .rk-table-scroll 内横滑，杜绝胶囊/日期被压成竖排 */
+.rw-table { min-width: 820px; }
 .rw-table .col-level { width: 130px; }
 .rw-table .col-score { width: 90px; }
 .rw-table .col-date { width: 110px; }
