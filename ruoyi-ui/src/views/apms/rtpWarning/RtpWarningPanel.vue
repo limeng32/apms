@@ -86,9 +86,11 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-for="(row, idx) in rows" :key="row.id" class="rk-row"
-                :class="{ 'is-zebra': idx % 2 === 1 }" @click="openDrawer(row)">
-              <td>
+            <tr v-for="(row, idx) in rows" :key="row.id"
+                :class="['rk-row', 'rk-row-clickable', { 'is-zebra': idx % 2 === 1 }]"
+                @click="handleRowClick(row)">
+              <!-- 首列「头像+姓名」为显式入口：@click.stop 直连 openDrawer（H5 整行被视口守卫屏蔽时仍可开抽屉） -->
+              <td class="col-user" @click.stop="openDrawer(row)">
                 <div class="rk-person">
                   <span class="rk-avatar rw-avatar" :style="{ background: avatarColor(row) }">
                     {{ (row.athleteName || '?').charAt(0) }}
@@ -146,8 +148,10 @@
     </div>
 
     <!-- ========== 因子详情抽屉 ========== -->
-    <el-drawer v-model="drawer" size="500px" :with-header="false" class="rw-drawer-wrap" :style="drawerPanelStyle">
-      <div class="rw-drawer" v-if="current">
+    <el-drawer v-model="drawer" :size="detailDrawerSize" :with-header="false" destroy-on-close
+               class="rw-drawer-wrap" :style="drawerPanelStyle">
+      <div class="rw-drawer" v-if="current" v-drawer-swipe="handleSwipeClose">
+        <!-- 抽屉头（固定，不随内容滚动） -->
         <div class="rw-drawer-head">
           <div class="rw-drawer-title">
             <span class="rk-avatar rw-avatar-lg" :style="{ background: avatarColor(current) }">
@@ -166,6 +170,8 @@
           </button>
         </div>
 
+        <!-- 内容体：独立纵向滚动，头部固定 -->
+        <div class="rw-drawer-body">
         <!-- 系统建议 -->
         <div class="rw-suggest-panel" :class="panelTone(current)">
           <div class="rw-suggest-label">系统建议（供参考，不自动改变 RTP 状态）</div>
@@ -238,6 +244,8 @@
                     @click="handleDismiss" v-hasPermi="['apms:rtpRisk:handle']">忽略</button>
           </template>
         </div>
+        </div>
+        <!-- /rw-drawer-body -->
       </div>
     </el-drawer>
 
@@ -270,8 +278,10 @@
     </el-dialog>
 
     <!-- ========== 预警规则说明抽屉（只读：展示引擎定级方式与各规则阈值口径） ========== -->
-    <el-drawer v-model="rulesDrawer" size="520px" :with-header="false" class="rw-drawer-wrap" :style="drawerPanelStyle">
-      <div class="rw-drawer" v-loading="rulesLoading">
+    <el-drawer v-model="rulesDrawer" :size="rulesDrawerSize" :with-header="false" destroy-on-close
+               class="rw-drawer-wrap" :style="drawerPanelStyle">
+      <div class="rw-drawer" v-loading="rulesLoading" v-drawer-swipe="handleRulesSwipeClose">
+        <!-- 抽屉头（固定，不随内容滚动） -->
         <div class="rw-drawer-head">
           <div class="rw-drawer-title">
             <span class="rw-rules-ico"><el-icon><Document /></el-icon></span>
@@ -285,6 +295,8 @@
           </button>
         </div>
 
+        <!-- 内容体：独立纵向滚动，头部固定 -->
+        <div class="rw-drawer-body">
         <!-- 定级方式 -->
         <div class="rw-rules-intro">
           <div class="rw-rules-intro-title">系统如何给出建议级别</div>
@@ -333,6 +345,8 @@
           <el-icon><InfoFilled /></el-icon>
           阈值与权重一期由系统统一配置维护，确保各机构判定口径一致；如需调整规则参数，请联系系统管理员通过配置变更处理，后续版本将开放在线编辑。
         </div>
+        </div>
+        <!-- /rw-drawer-body -->
       </div>
     </el-drawer>
   </section>
@@ -347,13 +361,33 @@ import { Close, RefreshLeft, Aim, Clock, Document, InfoFilled } from '@element-p
 import GenderBadge from '@/components/GenderBadge/index.vue'
 import RkPager from '@/components/RkPager/index.vue'
 import { ageAvatarColor } from '@/utils/athleteAvatar'
-import { useDrawerOffset } from '@/utils/drawerOffset'
+import { useDrawerOffset, useDrawerSize } from '@/utils/drawerOffset'
+import { useDrawerHistory } from '@/utils/useDrawerHistory'
+import { vDrawerSwipe } from '@/utils/drawerSwipe'
+import { useTouchViewport } from '@/utils/touchViewport'
 
 const emit = defineEmits(['accepted'])
 
 const { proxy } = getCurrentInstance()
 
 const { drawerPanelStyle } = useDrawerOffset()
+// 窄屏全宽，桌面保持原宽度（详情 500px / 规则 520px）
+const { drawerSize: detailDrawerSize } = useDrawerSize('500px')
+const { drawerSize: rulesDrawerSize } = useDrawerSize('520px')
+// H5：面板内向右跟手滑动关闭（useDrawerHistory 在下方 drawer/rulesDrawer 声明后注册）
+function handleSwipeClose() {
+  drawer.value = false
+}
+function handleRulesSwipeClose() {
+  rulesDrawer.value = false
+}
+// H5：待办表在 .rk-table-scroll 内横滑，整行点击易误触；触摸端整行不响应，
+// 仅两个显式入口可开抽屉——首列「头像+姓名」col-user 与操作列「查看/处置」按钮，均 @click.stop 直连 openDrawer
+const { isTouchViewport } = useTouchViewport()
+function handleRowClick(row) {
+  if (isTouchViewport.value) return
+  openDrawer(row)
+}
 
 const checkRtpEdit = checkPermi(['apms:rtpRisk:handle']) && checkPermi(['apms:rtp:edit'])
 
@@ -567,6 +601,9 @@ function handleScan() {
 const drawer = ref(false)
 const current = ref(null)
 const currentStatus = ref(null)
+// H5：系统返回手势（左沿滑动/Android 返回键）优先关抽屉而非路由后退（两 ref 均已声明，在此注册）
+useDrawerHistory(drawer)
+useDrawerHistory(rulesDrawer)
 
 function canAccept(row) {
   return row && (row.suggestedLevel === 'ATTENTION' || row.suggestedLevel === 'WARNING')
@@ -755,11 +792,30 @@ loadStat()
 .rw-chip-blue { background: #e8f1fe; color: #1d5bb8; border-color: #bfd9fb; }
 .rw-chip-green { background: #e8f7ee; color: #16A34A; border-color: #b7e4c7; }
 
-/* ===== 抽屉 ===== */
-.rw-drawer { display: flex; flex-direction: column; height: 100%; padding: 18px 20px 20px; overflow-y: auto; }
+/* ===== 抽屉（teleport 到 body：固定头 + 内容体独立滚动） ===== */
+.rw-drawer {
+  display: flex; flex-direction: column;
+  height: 100%;
+  background: $rk-canvas;
+  overflow: hidden;
+}
 .rw-drawer-head {
+  flex: none;
   display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
-  padding-bottom: 14px; margin-bottom: 14px; border-bottom: 1px solid $rk-line;
+  padding: 16px 20px;
+  background: #fff;
+  border-bottom: 1px solid $rk-line;
+}
+.rw-drawer-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  padding: 16px 20px 28px;
+}
+@media (max-width: 768px) {
+  .rw-drawer-body { padding: 14px 14px 24px; }
 }
 .rw-drawer-title { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .rw-drawer-name { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 700; color: $rk-text-1; }
@@ -914,4 +970,14 @@ loadStat()
 
 /* KPI 卡可点击 */
 .rk-kpi-card { cursor: pointer; }
+</style>
+
+<!-- 全局样式：.el-drawer 面板经 teleport 挂到 body，scoped 选择器无法可靠命中其内部元素；
+     同时归零 EP 默认 body padding，修复此前 body 与 .rw-drawer 双层 padding 问题 -->
+<style lang="scss">
+.el-drawer.rw-drawer-wrap .el-drawer__body {
+  padding: 0;
+  /* 横向滚动只允许发生在抽屉内部容器，drawer body 仅承担纵向滚动 */
+  overflow-x: hidden;
+}
 </style>

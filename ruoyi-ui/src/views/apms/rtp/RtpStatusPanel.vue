@@ -213,9 +213,10 @@
     </el-dialog>
 
     <!-- ========== RTP 详情抽屉 ========== -->
-    <el-drawer v-model="drawer" size="460px" :with-header="false" class="rt-drawer-wrap">
-      <div class="rt-drawer" v-if="currentAthlete">
-        <!-- 抽屉头：人 -->
+    <el-drawer v-model="drawer" :size="drawerSize" :with-header="false" destroy-on-close
+               class="rt-drawer-wrap" :style="drawerPanelStyle">
+      <div class="rt-drawer" v-if="currentAthlete" v-drawer-swipe="handleSwipeClose">
+        <!-- 抽屉头：人（固定，不随内容滚动） -->
         <div class="rt-drawer-head">
           <div class="rt-drawer-title">
             <span class="rk-avatar rt-avatar rt-avatar-lg" :style="{ background: avatarColor(currentAthlete) }">
@@ -239,6 +240,8 @@
           </button>
         </div>
 
+        <!-- 内容体：独立纵向滚动，头部固定 -->
+        <div class="rt-drawer-body">
         <!-- 当前状态卡 -->
         <div class="rk-rtp-panel" :class="statusTone(currentAthlete.status)">
           <div class="rk-rtp-icon" :class="statusTone(currentAthlete.status)">
@@ -306,6 +309,8 @@
             清除状态（回到未评估）
           </button>
         </div>
+        </div>
+        <!-- /rt-drawer-body -->
       </div>
     </el-drawer>
 
@@ -350,6 +355,9 @@ import GenderBadge from '@/components/GenderBadge/index.vue'
 import RkPager from '@/components/RkPager/index.vue'
 import RtpBatchAssessDialog from './RtpBatchAssessDialog.vue'
 import { ageAvatarColor } from '@/utils/athleteAvatar'
+import { useDrawerOffset, useDrawerSize } from '@/utils/drawerOffset'
+import { useDrawerHistory } from '@/utils/useDrawerHistory'
+import { vDrawerSwipe } from '@/utils/drawerSwipe'
 
 const { proxy } = getCurrentInstance()
 
@@ -643,6 +651,16 @@ function onCardCommand(row, key) {
 const drawer = ref(false)
 const currentId = ref(null)
 const logList = ref([])
+
+// 抽屉顶栏偏移（避开 fixed navbar/tagsView）+ 窄屏全宽（桌面保持 460px）
+const { drawerPanelStyle } = useDrawerOffset()
+const { drawerSize } = useDrawerSize('460px')
+// H5：系统返回手势（左沿滑动/Android 返回键）优先关抽屉而非路由后退
+useDrawerHistory(drawer)
+// H5：面板内向右跟手滑动关闭
+function handleSwipeClose() {
+  drawer.value = false
+}
 
 // 用 computed 保持详情在 loadAll 后不陈旧
 const currentAthlete = computed(() =>
@@ -955,25 +973,34 @@ loadAll()
   }
 }
 
-/* ===== 抽屉 ===== */
-.rt-drawer-wrap :deep(.el-drawer__body) {
-  padding: 0;
-}
+/* ===== 抽屉（teleport 到 body：固定头 + 内容体独立滚动） ===== */
 .rt-drawer {
   display: flex;
   flex-direction: column;
   height: 100%;
-  padding: 18px 20px 20px;
-  overflow-y: auto;
+  background: $rk-canvas;
+  overflow: hidden;
 }
 .rt-drawer-head {
+  flex: none;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
-  padding-bottom: 14px;
-  margin-bottom: 14px;
+  padding: 16px 20px;
+  background: #fff;
   border-bottom: 1px solid $rk-line;
+}
+.rt-drawer-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  padding: 16px 20px 28px;
+}
+@media (max-width: 768px) {
+  .rt-drawer-body { padding: 14px 14px 24px; }
 }
 .rt-drawer-title { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .rt-avatar-lg {
@@ -1060,4 +1087,13 @@ loadAll()
 
 /* ===== 弹窗内文字 ===== */
 .edit-athlete { font-weight: 500; color: $rk-text-1; }
+</style>
+
+<!-- 全局样式：.el-drawer 面板经 teleport 挂到 body，scoped 选择器无法可靠命中其内部元素 -->
+<style lang="scss">
+.el-drawer.rt-drawer-wrap .el-drawer__body {
+  padding: 0;
+  /* 横向滚动只允许发生在抽屉内部容器，drawer body 仅承担纵向滚动 */
+  overflow-x: hidden;
+}
 </style>
