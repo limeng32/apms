@@ -20,6 +20,11 @@
  * swipe-panel 后直接挂指令，binding 传该浮层自己的关闭函数：
  *   <aside class="swipe-panel" v-dialog-swipe="() => store.closePanel()"> ... </aside>
  *
+ * 关闭方向由指令参数选择，默认向右拖（适配右锚定 el-dialog / 右侧 bottom sheet）；
+ * 左锚定浮层（从左缘滑入的侧栏抽屉，如 TreePanel 组织树）用 :left 改为向左拖，
+ * 手势方向与面板「推回来源边缘」的物理直觉一致：
+ *   <div class="swipe-panel" v-dialog-swipe:left="closeMobile"> ... </div>
+ *
  * 豁免：自带横滑语义的容器加 class .dialog-swipe-ignore（如网格录入的测项翻页列表，
  * 其 overflow-x:hidden 无法被 findHorizontalScroller 识别）。
  */
@@ -52,6 +57,9 @@ export const vDialogSwipe = {
     // EP 离场关键帧实际作用在 .el-overlay 与 .el-overlay-dialog 上（dialog-fade/modal-fade）
     const overlayDialog = panel.closest('.el-overlay-dialog')
     const close = typeof binding.value === 'function' ? binding.value : null
+    // 关闭方向：默认 dir=1 只接受向右拖（dx>0）；binding.arg === 'left' 时 dir=-1，
+    // 只接受向左拖（dx<0），供左锚定浮层推回左缘关闭。反方向位移统一阻尼为 0
+    const dir = binding.arg === 'left' ? -1 : 1
 
     let startX = 0
     let startY = 0
@@ -140,9 +148,10 @@ export const vDialogSwipe = {
       }
 
       e.preventDefault()
-      // 只允许向右拖（关闭方向），左拖阻尼为 0
-      panel.style.transform = `translateX(${Math.max(0, dx)}px)`
-      if (overlay) overlay.style.opacity = String(Math.max(0, 1 - Math.max(0, dx) / window.innerWidth))
+      // 只允许向关闭方向拖（右锚定向右、左锚定向左），反方向阻尼为 0
+      const clamped = dir === -1 ? Math.min(0, dx) : Math.max(0, dx)
+      panel.style.transform = `translateX(${clamped}px)`
+      if (overlay) overlay.style.opacity = String(Math.max(0, 1 - Math.abs(clamped) / window.innerWidth))
     }
 
     function onTouchEnd() {
@@ -155,9 +164,12 @@ export const vDialogSwipe = {
       panel.style.transition = `transform ${SLIDE_MS}ms ease`
       if (overlay) overlay.style.transition = `opacity ${SLIDE_MS}ms ease`
 
-      if (dx >= threshold) {
-        // 阶段一：手势自己的跟手滑出（内联 transition），视觉连续无跳变
-        panel.style.transform = `translateX(${window.innerWidth}px)`
+      // 右锚定：dx 为正且过阈值；左锚定（:left）：dx 为负且过阈值
+      const reached = dir === -1 ? dx <= -threshold : dx >= threshold
+      if (reached) {
+        // 阶段一：手势自己的跟手滑出（内联 transition），视觉连续无跳变；
+        // 左锚定沿负向滑出视口，右锚定沿正向
+        panel.style.transform = `translateX(${dir * window.innerWidth}px)`
         if (overlay) overlay.style.opacity = '0'
         setTimeout(() => {
           // 阶段二：滑出完成后先压制 EP 离场关键帧，再切 v-model——

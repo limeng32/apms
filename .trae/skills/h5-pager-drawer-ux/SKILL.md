@@ -313,6 +313,7 @@ indicator/testTask/testResult/comboModel/medical/report/testModel 及 system/use
 - 自定义浮层没有 `.el-overlay`，overlay/overlayDialog 解析为 null，遮罩淡出与 EP 关键帧压制自动跳过（各调用点有 null 保护）；v-if 卸载型浮层在吸附滑出（220ms）后整体移除，元素已在屏外，无突变。
 - 与既有遮罩裁决共存：RPA 面板的 useMaskDismiss 在 pointerdown 记录手势起源于面板内，touchend 合成的 click 被判为内部点击不误关；纵向消息列表靠指令的横向意向判定（|dx|>|dy|×1.2）正常滚动。
 - 新写自定义浮层照此打标，不要复制手势代码，也不要把业务类名写进指令。
+- 关闭方向跟浮层锚定缘走：指令默认只接受向右拖（右锚定 el-dialog/right bottom sheet）；**左锚定浮层（从左缘滑入的侧栏抽屉，如 TreePanel 组织树）必须挂 `v-dialog-swipe:left="closeFn"`**，只接受向左拖，把面板推回滑入来源的左缘。逆方向位移阻尼为 0、不关闭；阈值/横滚放行/吸附时序两方向同构。判断口诀：用户手指往哪个方向能把面板推回它进来的边缘，就用哪个方向。
 
 豁免面 `.dialog-swipe-ignore`：
 

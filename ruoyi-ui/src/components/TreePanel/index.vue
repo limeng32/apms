@@ -21,7 +21,7 @@
       'is-mobile-open': isTouchViewport && mobileOpen
     }"
     :style="{ width: sidebarWidth + 'px' }"
-    v-dialog-swipe="closeMobile"
+    v-dialog-swipe:left="closeMobile"
   >
     <!-- 右侧拖动条（移动端抽屉模式隐藏，改由抽屉手势/遮罩关闭） -->
     <div v-if="!collapsed && !isTouchViewport" class="resize-handle" @mousedown="startResize" @touchstart="startResize" :class="{ active: isResizing }" />
@@ -791,10 +791,10 @@ onBeforeUnmount(() => {
   }
 }
 
-/* ===== H5 触摸视口（与 touchViewport.js 统一 768px 断点）：侧栏转覆盖式左滑抽屉 =====
+/* ===== H5 触摸视口（与 touchViewport.js 统一 768px 断点）：侧栏转覆盖式左缘抽屉 =====
    桌面规则全部保持原样，以下改动仅在媒体查询内生效；面板不卸载，关闭态靠位移藏于屏外，
-   保留 el-tree 展开态与搜索词。v-dialog-swipe 拖拽期写内联 transform，松手未过阈值时
-   清理内联样式即回落到这里的 CSS 位移动画，两条通道不冲突。 */
+   保留 el-tree 展开态与搜索词。v-dialog-swipe:left 向左拖关闭（推回滑入来源的左缘），
+   拖拽期写内联 transform，松手未过阈值时清理内联样式即回落到这里的 CSS 位移动画，两条通道不冲突。 */
 .tree-mobile-trigger {
   display: none;
 }
