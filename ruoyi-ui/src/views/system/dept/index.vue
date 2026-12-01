@@ -51,7 +51,13 @@
         :tree-props="{ children: 'children', hasChildren: 'hasChildren' }"
         class="dm-tree-table"
       >
-        <el-table-column label="部门名称" width="300">
+        <!-- 名称列宽度下限 260 的测算（真实事故：220 时三级长名组在 H5 被压成「...」）：
+             最深 level3 前缀 = indent(3×24=72) + 叶子占位 20 = 92；
+             名称单元 = 头像 28 + gap 10 + 6 字中文名约 88 = 126；合计 218，
+             加 .cell 左右 padding 28 → 列宽需 ≥246，取 260 留余量（cell content 232，
+             给名称单元的可用空间 140 > 需求 126）。min-width 仅在表格超宽时作地板，
+             桌面宽屏仍自动拉伸填满，视觉不变；超宽部分由 el-table 横滚承载。 -->
+        <el-table-column label="部门名称" min-width="260">
           <template #default="scope">
             <div class="dm-dept-cell">
               <span class="dm-avatar" :style="{ background: avatarColor(scope.row.deptName) }">{{ (scope.row.deptName || '?').charAt(0) }}</span>
@@ -64,7 +70,9 @@
             <span class="dm-type-chip" :class="'dm-type-' + scope.row.deptType">{{ deptTypeLabel(scope.row.deptType) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="排序" width="120">
+        <!-- H5（≤768）隐藏排序列：手机端改排序走「修改」弹窗，避免列过多挤压；
+             用 v-if 而非 CSS display:none——后者单元格消失但 colgroup 仍占 120px，形成幽灵空白列 -->
+        <el-table-column v-if="!isTouchViewport" label="排序" width="120">
           <template #default="scope">
             <el-input-number v-model="scope.row.orderNum" controls-position="right" :min="0" class="dm-order-input" />
           </template>
@@ -77,12 +85,16 @@
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="创建时间" prop="createTime" width="180" class-name="col-time">
+        <!-- 窄窗（≤1080）隐藏创建时间列，同样走 v-if 让 EP 重算 colgroup，杜绝幽灵列空白滚动区 -->
+        <el-table-column v-if="!isNarrowViewport" label="创建时间" prop="createTime" width="180">
           <template #default="scope">
             <span class="rk-mono rk-num dm-cell-time" :title="parseTime(scope.row.createTime)">{{ fmtDate(scope.row.createTime) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" min-width="200">
+        <!-- 固定宽度而非 min-width：H5 触摸热区加大后三按钮实际约需 212px（含 cell padding），
+             min-width 在表宽超出容器时不会分到剩余空间，200px 会把「删除」裁成半个字；
+             固定 240 保证任何视口下按钮完整，宽度不足由 el-table 自身横滚承载 -->
+        <el-table-column label="操作" width="240">
           <template #default="scope">
             <div class="rk-actions dm-row-actions">
               <button type="button" class="rk-link" @click="handleUpdate(scope.row)" v-hasPermi="['system:dept:edit']">修改</button>
@@ -195,9 +207,31 @@
 import { listDept, getDept, delDept, addDept, updateDept, updateDeptSort, listDeptExcludeChild } from "@/api/system/dept"
 import useUserStore from '@/store/modules/user'
 import { Plus, RefreshLeft, Check, Sort } from '@element-plus/icons-vue'
+import { useTouchViewport } from '@/utils/touchViewport'
 
 const { proxy } = getCurrentInstance()
 const { sys_normal_disable, apms_dept_type } = useDict("sys_normal_disable", "apms_dept_type")
+
+// H5 触摸视口（≤768，与 roster-kit 断点一致）：隐藏排序列
+const { isTouchViewport } = useTouchViewport()
+// 窄桌面视口（≤1080）：隐藏创建时间列。matchMedia 响应式，窗口缩放/旋转实时更新
+const isNarrowViewport = ref(false)
+let narrowMql = null
+onMounted(() => {
+  if (!window.matchMedia) return
+  narrowMql = window.matchMedia('(max-width: 1080px)')
+  isNarrowViewport.value = narrowMql.matches
+  const onChange = (e) => { isNarrowViewport.value = e.matches }
+  if (narrowMql.addEventListener) narrowMql.addEventListener('change', onChange)
+  else narrowMql.addListener(onChange)
+  narrowMql._apmsOnChange = onChange
+})
+onBeforeUnmount(() => {
+  if (!narrowMql) return
+  const onChange = narrowMql._apmsOnChange
+  if (narrowMql.removeEventListener) narrowMql.removeEventListener('change', onChange)
+  else narrowMql.removeListener(onChange)
+})
 
 // 嵌入角色权限管理合并页 Tab 时传 true，去除独立页全宽外扩样式
 const props = defineProps({ embedded: { type: Boolean, default: false } })
@@ -569,6 +603,15 @@ getList()
   :deep(.cell) {
     padding-left: 14px;
     padding-right: 14px;
+    /* 树单元格强制不折行（真实事故，几何夹具实测定位）：
+       EP 的 .cell 默认 white-space:normal，内部是 [indent 占位 span(inline, 内联 padding-left)
+       + expand/placeholder(inline) + 插槽 .dm-dept-cell(inline-flex)] 同一行盒。
+       三级缩进(72px)+箭头占位(20px)+头像+长部门名总宽超过列宽(220px)时，inline-flex 插槽
+       被折到第二行、从 cell 左缘重新排，第一行的 indent 被 .cell 的 overflow:hidden 裁掉——
+       视觉上子部门完全贴左、缩进丢失（短名行放得下则不折行，故同层级表现不一致）。
+       nowrap 让三者保持同一行盒，缩进恒生效；超宽部分由 el-table 自身横向滚动承载。
+       名称省略号由 .dm-dept-name 的 ellipsis 兜底，不会撑破布局。 */
+    white-space: nowrap;
   }
   /* 展开箭头 */
   :deep(.el-table__expand-icon) {
@@ -580,19 +623,23 @@ getList()
      注意不可给 .el-table__indent 改 display，也不可让插槽根节点变成块级盒子——
      EP 的 .cell 内是 [行内前缀(缩进/箭头), 插槽内容] 同级行内流，块级元素会
      另起一行贴 .cell 左缘，缩进再正确也推不动它（本页历史上「子部门无缩进」
-     的真正根因）。保持 EP 默认行内契约即可，桌面与安卓内核行为一致。 */
+     的真正根因）。保持 EP 默认行内契约即可，桌面与安卓内核行为一致。
+     补充：inline-flex 插槽虽属行内级，但内容超宽仍会在行盒内折行（见上方 nowrap 说明），
+     两道防线缺一不可。 */
 }
 
 /* 部门名称单元：必须保持 inline-level（inline-flex）。
    EP 树表把缩进占位符/展开箭头作为行内前缀放在 .cell 内，与本插槽同级；
-   若用 display:flex（块级）会另起一行并贴 .cell 左缘，树缩进视觉失效。 */
+   若用 display:flex（块级）会另起一行并贴 .cell 左缘，树缩进视觉失效。
+   不使用 width:max-content——微信 WKWebView 对「overflow:hidden 祖先内 inline-flex +
+   max-content」的处理与桌面 Chrome 不一致，实测仍会被压成省略号。确定性做法是让名称列
+   min-width(260) 足够容纳最深层级+最长名称（见模板测算），空间充足时 shrink-to-fit
+   天然不收缩，不依赖任何宽度关键字的内核实现差异。 */
 .dm-dept-cell {
   display: inline-flex;
   vertical-align: middle;
   align-items: center;
   gap: 10px;
-  min-width: 0;
-  max-width: 100%;
 }
 .dm-avatar {
   display: inline-flex;
@@ -607,9 +654,11 @@ getList()
   font-weight: 600;
 }
 .dm-dept-name {
-  min-width: 0;
-  overflow: hidden;
+  /* 不设 min-width:0：flex item 默认 min-width:auto 即内容首选宽度，不会被压缩成省略号。
+     列宽已按最深层级+6 字名测算留足（见模板注释），常规名称完整显示；
+     overflow/ellipsis 仅在极端超长名（8 字以上）超过列宽时兜底，避免撑破布局。 */
   white-space: nowrap;
+  overflow: hidden;
   text-overflow: ellipsis;
   font-weight: 600;
   color: $rk-text-1;
@@ -631,8 +680,10 @@ getList()
 .dm-type-50 { color: $rk-warn; background: #fef3e0; border-color: #f5d9a8; }
 .dm-type-10 { color: $rk-text-2; background: $rk-canvas; border-color: $rk-line; }
 
-/* 行操作 */
+/* 行操作：显式不换行，按钮组整体交给 el-table 横滚，任何视口都不得压缩/裁切按钮文字 */
 .dm-row-actions {
+  flex-wrap: nowrap;
+  white-space: nowrap;
   justify-content: flex-start;
   gap: 10px;
 }
@@ -658,10 +709,24 @@ getList()
   white-space: nowrap;
 }
 
-@media (max-width: 1080px) {
-  .dm-tree-table :deep(.col-time) {
-    display: none;
+/* 移动端布局修正（本页 .dm-page 与 .app-container 在同一元素，与花名册页的
+   .app-container > .rk-dash-page 两层嵌套结构不同，不能照搬其 margin:-20 补偿算法）：
+   1) 取消负 margin：同元素下 margin:-20 + 小 padding 会让内容净位置跑到视口外（标题左缘被裁，
+      几何夹具实测 -5px），且会制造幻影滚动行程（夹具实测旧 137px 死滚动区→新 59px）；
+   2) margin 归零后 padding 即真实内缩，取 roster-kit H5 统一的 14px 横向节奏；
+   3) 底部安全区由 app-main 自身的 padding-bottom（safe-area）承担，这里不重复预留。
+   is-embedded 态（.dm-page.is-embedded 特异性更高）margin/padding 本就为 0，不受影响。 */
+@media (max-width: 768px) {
+  .dm-page {
+    margin: 0;
+    padding: 14px 14px 20px;
+    min-height: 100%;
   }
+  /* 禁止给 .el-scrollbar__wrap 加 touch-action:pan-x（真实事故）：
+     pan-x 的语义是「该元素上起始的手势垂直平移完全禁用」，而非转交祖先；
+     该 wrap 覆盖整张表，会导致手指在部门列表上纵滑时页面纹丝不动。
+     保持默认 auto 即可：wrap 横向溢出→横滑由表格原生处理；纵向不溢出（auto-height）
+     →原生 scroll chaining 自动链给 app-main 纵向滚动，双向手势都正常。 */
 }
 
 /* 右上角工具按钮收敛为描边小按钮 */
