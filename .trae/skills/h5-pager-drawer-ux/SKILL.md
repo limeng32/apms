@@ -133,6 +133,21 @@ if (from.matched && from.matched.length > 0 && to.fullPath === from.fullPath) {
 - 排查口诀：用户说"闪一下/像刷新了"但位置不变，先查全局唯一进度条来源（本仓 NProgress 只在 permission.js 启停），再查 vue-router 守卫链；不要先怀疑组件重挂载或手势指令。
 - 任何"同 URL history 标记位"方案（抽屉/弹层/全屏接管返回）都有此副作用，新写同类 composable 时本短路自动覆盖，无需各组件补丁。
 
+### 2.11 含 iframe/重资源抽屉的清理必须挂 @closed 而非 @close（真实事故）
+
+事故：报告中心详情抽屉内嵌 PDF iframe（blob URL），右滑关闭瞬间白闪一下，点 X 同样闪；而医疗/预警/RTP 等所有无 iframe 的抽屉右滑关闭都正常。v-drawer-swipe 指令本身无问题（全仓共用、其余页面正常即证据）。
+
+机理：
+1. el-drawer 的 `@close` 在 visible→false 的**同一刻**触发，此时面板刚吸附滑出、EP 离场动画才启动，仍处于 transform 合成阶段、面板还在屏幕合成层上。
+2. 该页在 @close 处理函数里同步 `URL.revokeObjectURL(blobUrl)`（PDF iframe 资源瞬间失效→白屏）+ `current=null`（v-if 立即卸载整个 iframe 子树）。
+3. iOS Safari 对「iframe 资源失效/卸载」与「面板位移动画」叠加的合成层重绘产生可见白闪。无 iframe 的抽屉 @close 里只翻布尔值，没有可感知的重绘，故不闪。
+
+规则：
+- 抽屉内含 iframe（PDF 预览、视频、富文本）或持有 blob/ObjectURL 等需显式回收的重资源时，**回收与 v-if 卸载一律挂 `@closed`（离场动画结束、面板 display:none 后触发），不要挂 `@close`**。清理发生在不可见阶段，零闪烁；本仓 RtpBatchAssessDialog、赛季晋升弹窗、CycleDetailDialog 均已用 @closed，属既有惯例，无需手写 setTimeout 延时去猜动画时长。
+- @closed 处理函数首行加 `if (visible.value) return` 守卫：离场动画期间抽屉若被快速重新打开，跳过本轮回收，避免误清新资源。
+- 组件卸载兜底保留 `onBeforeUnmount(revoke)`，blob 不泄漏。
+- 与 §5.6 事故二区分：那个是 EP 离场 keyframes 与内联 transform 的**样式压制**问题；本事故是**资源生命周期与动画时机叠加**，修法不同（一个压动画、一个延后清理），不要混为一谈。
+
 ## 3. 分页窄屏模式（RkPager 共享组件）
 
 组件：`src/components/RkPager/index.vue`，被 athlete/bodyMeasure/comboScore/phv/rtp 等 7 处共用，**修复只改组件本身，不要各页补丁**。
@@ -311,6 +326,9 @@ indicator/testTask/testResult/comboModel/medical/report/testModel 及 system/use
 1. Vite 编译探针：`curl -s -o /tmp/vc.txt -w "%{http_code}" "http://localhost:5173/<文件路径>?t=$(date +%s)"`，需 200 且无 `Transform failed/Internal server error/Pre-transform error`。
 2. GetDiagnostics 目标文件 0 错误。
 3. mock/纯逻辑改动写 Node 桩测（参考 `.trae/demo-tests/run.mjs`，用其 `hooks.mjs` ESM loader 解析无扩展名 import；`register(new URL('./hooks.mjs', import.meta.url))` 后经 `mockDispatch` 走完整引擎），临时桩测文件用完即删。
-4. 回归：跑完桩测后再跑 `node .trae/demo-tests/run.mjs` 全量（当前基线 55 项全过）。
+4. 回归：跑完桩测后再跑 `node .trae/demo-tests/run.mjs` 全量（当前基线 58 项全过）。
 5. 视觉与触摸手感由用户在真机/手机视口验收，agent 不主动开 headless Chrome。
 6. 汇报必须给出：改动文件、断点行为对照表（桌面/H5 各是什么行为）、桩测通过数。
+7. **SCSS/样式改动的最终门禁是完整 build，不是 dev 探针**（真实构建事故）：SFC scoped 样式块在 dev 下按需转译，curl 探针只取到 JS 转换结果（200、无 Transform failed），GetDiagnostics 也可能 0 错误，但 `vite build` 全量编译所有 SCSS 时才暴露语法错误。凡改动 `.vue` 的 `<style lang="scss">` 或 `.scss` 文件，合入前必须在 ruoyi-ui 目录跑 `npx vite build --mode standard` 确认 `✓ built`，不能以探针 200 替代。
+   - 高频陷阱：SCSS 块注释 `/* ... */` 内部**禁止出现 `*/` 字符序列**——如注释里写 `rk-person-*/rk-mono`、`a-*/b`，第一个 `*/` 会提前闭合注释，其后文字与声明游离到规则外，build 报 `[sass] Error: expected "{"`（dev 不报错）。需列举类名时改写为「rk-person 系列与 rk-mono」等不含 `*/` 的表述。
+   - 排查 grep：`grep -rn '\*/.\+\S' src --include=*.vue --include=*.scss` 扫「行中 `*/` 后还有非空白字符」的可疑写法；注意区分 script 块内合法的 JS 行内注释（如 `} catch { /* 忽略 */ }`），JS 上下文不经 Sass 解析，不算隐患。
