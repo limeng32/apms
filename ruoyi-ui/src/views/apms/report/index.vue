@@ -72,7 +72,8 @@
                         {{ typeLabel(row.reportType) }}
                       </span>
                     </td>
-                    <td>
+                    <!-- 主体列：H5 显式触摸入口，@click.stop 直连 openDetail（整行在触摸端被视口守卫屏蔽） -->
+                    <td class="col-subject col-user" @click.stop="openDetail(row)">
                       <div class="rp-subject">
                         <span class="rp-subject-name rk-row-link">
                           {{ subjectOf(row) }}
@@ -130,8 +131,8 @@
       <!-- ===== 报告详情抽屉（点击左表行打开，PDF / 数据快照） ===== -->
       <el-drawer v-model="detailDrawerVisible" :size="drawerSize" :with-header="false"
                  destroy-on-close class="rp-drawer-wrap" :style="drawerPanelStyle"
-                 @close="handleDetailClose">
-        <div class="rp-drawer" v-if="current">
+                 @closed="handleDetailClose">
+        <div class="rp-drawer" v-if="current" v-drawer-swipe="handleSwipeClose">
           <div class="rp-drawer-head">
             <div class="rp-drawer-id">
               <div class="rp-drawer-title">报告详情</div>
@@ -272,6 +273,8 @@ import { Plus, RefreshLeft, ArrowLeft, ArrowRight, Download, Document, Close } f
 import GenderBadge from '@/components/GenderBadge/index.vue'
 import ReadOnlyBlock from '@/components/ReadOnlyBlock/index.vue'
 import { useDrawerOffset, useDrawerSize } from '@/utils/drawerOffset'
+import { useDrawerHistory } from '@/utils/useDrawerHistory'
+import { vDrawerSwipe } from '@/utils/drawerSwipe'
 import { useTouchViewport } from '@/utils/touchViewport'
 
 const { proxy } = getCurrentInstance()
@@ -376,6 +379,12 @@ listDept({ pageNum: 1, pageSize: 500 }).then(r => { deptOpts.value = r.data || [
 
 // ========= 主从（右侧抽屉） =========
 const detailDrawerVisible = ref(false)
+// H5：系统返回手势（左沿滑动/Android 返回键）优先关抽屉而非路由后退
+useDrawerHistory(detailDrawerVisible)
+// H5：面板内向右跟手滑动关闭（PDF iframe 区域由其阅读器自身接管手势）
+function handleSwipeClose() {
+  detailDrawerVisible.value = false
+}
 const current = ref(null)
 const detailLoading = ref(false)
 
@@ -438,8 +447,15 @@ function handleRowClick(row) {
   openDetail(row)
 }
 
-/** 抽屉关闭：销毁 iframe 同时回收 blob URL，重置选中态 */
+/**
+ * 抽屉离场动画结束后（@closed，非 @close）：销毁 iframe 同时回收 blob URL，重置选中态。
+ * 必须用 @closed：@close 触发时面板仍在右滑/EP 离场的 transform 合成阶段，
+ * 此刻 revoke blob 会让 PDF iframe 瞬间白屏、current=null 又立即卸载 iframe 子树，
+ * iOS Safari 合成层重绘产生可见白闪（本页是唯一含 iframe 的抽屉，其他页无此现象）。
+ * @closed 时面板已 display:none，清理不可见；若动画期间被重新打开则跳过本轮清理。
+ */
 function handleDetailClose() {
+  if (detailDrawerVisible.value) return
   revokePreview()
   showSnapshot.value = false
   current.value = null
@@ -562,7 +578,7 @@ function handleDelete(row) {
   proxy.$modal.confirm('确认删除该报告？PDF 文件一并清理。', '删除报告').then(() => delReport(row.id))
     .then(() => {
       proxy.$modal.msgSuccess('已删除')
-      if (current.value?.id === row.id) detailDrawerVisible.value = false  // @close 中回收预览并清空 current
+      if (current.value?.id === row.id) detailDrawerVisible.value = false  // @closed 动画结束后回收预览并清空 current
       getList()
       loadStats()
     }).catch(() => {})
@@ -585,7 +601,8 @@ loadStats()
 
 .rp-select-type { width: 160px; }
 
-/* 左表 */
+/* 左表：H5 不压缩列宽，在 .rk-table-scroll 内横滑（5 列自然宽合计约 660px） */
+.rp-table { min-width: 660px; }
 .col-id { width: 48px; }
 .col-type { width: 88px; }
 .col-time { width: 150px; }
@@ -599,8 +616,11 @@ loadStats()
   display: inline-flex; align-items: center; gap: 5px;
   font-size: 13px; font-weight: 600; color: $rk-text-1;
   max-width: 100%;
+  /* 自定义类不享受 roster-kit 768 全局 nowrap（全局只覆盖 rk-person 系列与 rk-mono），
+     必须自查：长任务/队伍名逐字竖排是窄列压缩典型事故；表格横滑后桌面端零影响 */
+  white-space: nowrap;
 }
-.rp-subject-sub { font-size: 11px; color: $rk-text-3; }
+.rp-subject-sub { font-size: 11px; color: $rk-text-3; white-space: nowrap; }
 
 :deep(.rk-link.is-danger) { color: $rk-risk; }
 :deep(.rk-link.is-danger:hover) { color: #a13a3a; }
@@ -737,5 +757,7 @@ loadStats()
 <style lang="scss">
 .el-drawer.rp-drawer-wrap .el-drawer__body {
   padding: 0;
+  /* 横向滚动只允许发生在抽屉内部容器（PDF 帧/快照区），drawer body 仅承担纵向滚动 */
+  overflow-x: hidden;
 }
 </style>
