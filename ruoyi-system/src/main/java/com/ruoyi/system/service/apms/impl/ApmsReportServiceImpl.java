@@ -34,6 +34,7 @@ import com.ruoyi.common.core.domain.entity.SysDept;
 import com.ruoyi.common.exception.ServiceException;
 import com.ruoyi.common.utils.SecurityUtils;
 import com.ruoyi.system.domain.apms.ApmsAthlete;
+import com.ruoyi.system.domain.apms.ApmsAthleteGroup;
 import com.ruoyi.system.domain.apms.ApmsMedicalRecord;
 import com.ruoyi.system.domain.apms.ApmsReport;
 import com.ruoyi.system.domain.apms.ApmsRtpStatus;
@@ -41,6 +42,7 @@ import com.ruoyi.system.domain.apms.ApmsTaskMember;
 import com.ruoyi.system.domain.apms.ApmsTestResult;
 import com.ruoyi.system.domain.apms.ApmsTestTask;
 import com.ruoyi.system.mapper.SysDeptMapper;
+import com.ruoyi.system.mapper.apms.ApmsAthleteGroupMapper;
 import com.ruoyi.system.mapper.apms.ApmsAthleteMapper;
 import com.ruoyi.system.mapper.apms.ApmsMedicalRecordMapper;
 import com.ruoyi.system.mapper.apms.ApmsReportMapper;
@@ -65,6 +67,7 @@ public class ApmsReportServiceImpl implements IApmsReportService {
 
     @Autowired private ApmsReportMapper reportMapper;
     @Autowired private ApmsAthleteMapper athleteMapper;
+    @Autowired private ApmsAthleteGroupMapper athleteGroupMapper;
     @Autowired private ApmsTestResultMapper resultMapper;
     @Autowired private ApmsMedicalRecordMapper medicalMapper;
     @Autowired private ApmsRtpStatusMapper rtpStatusMapper;
@@ -282,16 +285,28 @@ public class ApmsReportServiceImpl implements IApmsReportService {
         snap.put("taskResultCount", selected.size());
     }
 
-    /** 队伍汇总报告：队伍概览 + 花名册 + 近期已选成绩 + 最近医疗 */
+    /** 队伍/小组汇总报告：概览 + 花名册 + 近期已选成绩 + 最近医疗 */
     private void buildTeamSnapshot(Map<String, Object> snap, Long deptId) {
         SysDept dept = deptMapper.selectDeptById(deptId);
         if (dept == null) throw new ServiceException("队伍不存在");
 
-        // 在训花名册
-        ApmsAthlete aq = new ApmsAthlete();
-        aq.setPrimaryTeamId(deptId);
-        aq.setStatus("0");
-        List<ApmsAthlete> roster = athleteMapper.selectApmsAthleteList(aq);
+        String deptType = dept.getDeptType();
+        boolean isGroup = "30".equals(deptType) || "40".equals(deptType) || "50".equals(deptType);
+        if (!"20".equals(deptType) && !isGroup) {
+            // 机构（10）等节点既无人主属也无在组关系，静默生成 0 人报告会再次造成「报告里没有队员」
+            throw new ServiceException("仅支持对「队伍」或「训练/科研/恢复小组」生成汇总报告，请重新选择");
+        }
+
+        // 花名册按部门类型分流：
+        //  队伍（20）：运动员主属队伍只挂 dept_type=20，按 primary_team_id 查；
+        //  小组（30/40/50）：主属队伍不指向小组，成员关系在 apms_athlete_group，
+        //                   取 leave_date IS NULL 且 status=0 的当前在组记录（已离组历史不计入）。
+        List<ApmsAthlete> roster = loadRosterByDept(dept, isGroup);
+        if (roster.isEmpty()) {
+            throw new ServiceException(isGroup
+                    ? "小组「" + dept.getDeptName() + "」当前没有在组运动员，无法生成汇总报告"
+                    : "队伍「" + dept.getDeptName() + "」当前没有在训运动员，无法生成汇总报告");
+        }
 
         // 一、队伍概览（RTP 分布）
         int male = 0, female = 0, g = 0, y = 0, r = 0, unassessed = 0;
@@ -318,6 +333,10 @@ public class ApmsReportServiceImpl implements IApmsReportService {
 
         Map<String, Object> info = new LinkedHashMap<>();
         info.put("deptName", dept.getDeptName());
+        // 部门类型随快照归档：PDF 渲染据此切换「队伍/小组」措辞，历史报告口径不随后续部门调整漂移
+        info.put("deptType", deptType);
+        info.put("deptTypeName", deptTypeName(deptType));
+        info.put("scopeKind", isGroup ? "GROUP" : "TEAM");
         info.put("rosterTotal", roster.size());
         info.put("male", male);
         info.put("female", female);
@@ -370,6 +389,41 @@ public class ApmsReportServiceImpl implements IApmsReportService {
         });
         if (medRows.size() > 5) medRows = medRows.subList(0, 5);
         snap.put("teamMedical", medRows);
+    }
+
+    /**
+     * 按部门类型加载汇总报告花名册。
+     * 队伍走主属关系（primary_team_id）；小组走 apms_athlete_group 当前在组关系。
+     * 小组分支额外过滤在训状态（status=0）：离队/退役本应已关闭全部在组记录，
+     * 此处属防御性校验，避免异常残留数据把非在训人员带进报告。
+     */
+    private List<ApmsAthlete> loadRosterByDept(SysDept dept, boolean isGroup) {
+        if (!isGroup) {
+            ApmsAthlete aq = new ApmsAthlete();
+            aq.setPrimaryTeamId(dept.getDeptId());
+            aq.setStatus("0");
+            return athleteMapper.selectApmsAthleteList(aq);
+        }
+        List<ApmsAthleteGroup> memberships = athleteGroupMapper.selectActiveByDeptId(dept.getDeptId());
+        List<ApmsAthlete> roster = new ArrayList<>();
+        for (ApmsAthleteGroup g : memberships) {
+            ApmsAthlete a = athleteMapper.selectApmsAthleteByAthleteId(g.getAthleteId());
+            if (a != null && "0".equals(a.getStatus())) roster.add(a);
+        }
+        return roster;
+    }
+
+    /** 部门类型码 → 中文名（与 ApmsAthleteGroupMapper.xml 的 CASE 口径一致） */
+    private String deptTypeName(String deptType) {
+        if (deptType == null) return "部门";
+        return switch (deptType) {
+            case "10" -> "机构";
+            case "20" -> "队伍";
+            case "30" -> "训练小组";
+            case "40" -> "科研小组";
+            case "50" -> "恢复小组";
+            default   -> "部门";
+        };
     }
 
     /** 测试结果 → 快照行；withAthlete=true 时带队员姓名（任务/队伍报告用） */
@@ -589,14 +643,17 @@ public class ApmsReportServiceImpl implements IApmsReportService {
     private void renderTeamSections(Document doc, int[] secNo, Map<String, Object> snap,
                                     Font h2Font, Font bodyFont, Font labelFont, Font smallFont) throws Exception {
         Map<String, Object> team = (Map<String, Object>) snap.get("team");
+        // 历史快照无 scopeKind 字段时按队伍措辞渲染，保证旧报告重新生成/预览口径不变
+        boolean isGroup = "GROUP".equals(team.get("scopeKind"));
+        String scopeName = isGroup ? "小组" : "队伍";
 
-        // 一、队伍概览
-        doc.add(h2(sectionTitle(secNo, "队伍概览"), h2Font));
+        // 一、队伍/小组概览
+        doc.add(h2(sectionTitle(secNo, scopeName + "概览"), h2Font));
         PdfPTable info = new PdfPTable(2);
         info.setWidthPercentage(100);
-        info.addCell(cell("队伍名称", labelFont));
+        info.addCell(cell(scopeName + "名称", labelFont));
         info.addCell(cell(objText(team.get("deptName")), bodyFont));
-        info.addCell(cell("在训人数", labelFont));
+        info.addCell(cell(isGroup ? "在组人数" : "在训人数", labelFont));
         info.addCell(cell(team.get("rosterTotal") + " 人（男 " + team.get("male") + " / 女 " + team.get("female") + "）", bodyFont));
         info.addCell(cell("参训状态分布", labelFont));
         info.addCell(cell("绿 " + team.get("rtpG") + " 人 · 黄 " + team.get("rtpY")
@@ -607,7 +664,7 @@ public class ApmsReportServiceImpl implements IApmsReportService {
         // 二、队员花名册
         Object roster = snap.get("roster");
         if (roster instanceof List<?> list && !list.isEmpty()) {
-            doc.add(h2(sectionTitle(secNo, "队员花名册"), h2Font));
+            doc.add(h2(sectionTitle(secNo, isGroup ? "组内队员花名册" : "队员花名册"), h2Font));
             PdfPTable t = new PdfPTable(3);
             t.setWidthPercentage(100);
             t.setWidths(new float[]{3f, 1.2f, 2.6f});
@@ -628,7 +685,7 @@ public class ApmsReportServiceImpl implements IApmsReportService {
             doc.add(h2(sectionTitle(secNo, "近期已选测试成绩（最近 30 条）"), h2Font));
             renderResultTable(doc, list, true, bodyFont, labelFont);
             doc.add(Chunk.NEWLINE);
-            doc.add(new Paragraph("全队已选成绩合计：" + snap.get("teamResultTotal")
+            doc.add(new Paragraph((isGroup ? "全组" : "全队") + "已选成绩合计：" + snap.get("teamResultTotal")
                     + " 条，本表仅展示最近 30 条。", smallFont));
             doc.add(Chunk.NEWLINE);
         }
@@ -636,7 +693,7 @@ public class ApmsReportServiceImpl implements IApmsReportService {
         // 四、最近医疗记录
         Object meds = snap.get("teamMedical");
         if (meds instanceof List<?> list && !list.isEmpty()) {
-            doc.add(h2(sectionTitle(secNo, "最近医疗记录（全队最近 5 条）"), h2Font));
+            doc.add(h2(sectionTitle(secNo, "最近医疗记录（" + (isGroup ? "全组" : "全队") + "最近 5 条）"), h2Font));
             PdfPTable t = new PdfPTable(4);
             t.setWidthPercentage(100);
             t.setWidths(new float[]{1.6f, 1.6f, 1.2f, 4f});

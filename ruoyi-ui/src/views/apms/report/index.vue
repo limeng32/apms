@@ -247,9 +247,11 @@
               <el-option v-for="t in taskOpts" :key="t.id" :label="t.taskName" :value="t.id"/>
             </el-select>
           </el-form-item>
-          <el-form-item v-if="genForm.reportType === 'TEAM'" label="队伍" prop="deptId">
-            <el-tree-select v-model="genForm.deptId" :data="deptOpts" filterable
-                            :props="{ label: 'deptName', value: 'deptId' }" style="width:100%"/>
+          <el-form-item v-if="genForm.reportType === 'TEAM'" label="队伍/小组" prop="deptId">
+            <el-tree-select v-model="genForm.deptId" :data="deptOpts" :render-after-expand="false"
+                            :props="{ label: 'label', value: 'id', children: 'children', disabled: 'disabled' }"
+                            expand-on-click-node filterable default-expand-all check-strictly
+                            placeholder="选择队伍或训练/科研/恢复小组（机构节点不可选）" style="width:100%"/>
           </el-form-item>
         </el-form>
         <template #footer>
@@ -375,7 +377,21 @@ const kpiCards = computed(() => [
 const athleteOpts = ref([]), taskOpts = ref([]), deptOpts = ref([])
 listAthlete({ pageNum: 1, pageSize: 300 }).then(r => { athleteOpts.value = r.rows || [] })
 listTestTask({ pageNum: 1, pageSize: 200 }).then(r => { taskOpts.value = r.rows || [] })
-listDept({ pageNum: 1, pageSize: 500 }).then(r => { deptOpts.value = r.data || [] })
+// 部门树：保留 机构→队伍→小组 的主属层级（与系统用户「归属部门」树同构），
+// 仅队伍(20)/训练(30)/科研(40)/恢复(50)小组可选，机构(10)节点置灰但保留展示以体现层级
+const SELECTABLE_DEPT_TYPES = ['20', '30', '40', '50']
+listDept({ pageNum: 1, pageSize: 500 }).then(r => {
+  const flat = (r.data || []).map(d => ({
+    id: d.deptId, label: d.deptName, parentId: d.parentId, deptType: d.deptType
+  }))
+  const tree = proxy.handleTree(flat, 'id', 'parentId', 'children') || []
+  const markDisabled = (nodes) => nodes.forEach(n => {
+    if (!SELECTABLE_DEPT_TYPES.includes(n.deptType)) n.disabled = true
+    if (n.children && n.children.length) markDisabled(n.children)
+  })
+  markDisabled(tree)
+  deptOpts.value = tree
+})
 
 // ========= 主从（右侧抽屉） =========
 const detailDrawerVisible = ref(false)
