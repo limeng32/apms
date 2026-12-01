@@ -1,6 +1,6 @@
 <template>
-  <el-drawer title="用户信息详情" v-model="visible" direction="rtl" size="68%" append-to-body :before-close="handleClose" class="detail-drawer">
-    <div v-loading="loading" class="drawer-content">
+  <el-drawer title="用户信息详情" v-model="visible" direction="rtl" :size="drawerSize" append-to-body :before-close="handleClose" class="detail-drawer">
+    <div v-loading="loading" class="drawer-content" v-drawer-swipe="handleSwipeClose">
       <!-- 基本信息 -->
       <h4 class="section-header">基本信息</h4>
       <el-row :gutter="20" class="mb8">
@@ -127,12 +127,25 @@
 
 <script setup>
 import { getUser } from '@/api/system/user'
+import { useTouchViewport } from '@/utils/touchViewport'
+import { useDrawerHistory } from '@/utils/useDrawerHistory'
+import { vDrawerSwipe } from '@/utils/drawerSwipe'
 
 const visible = ref(false)
 const loading = ref(false)
 const info = reactive({})
 const postOptions = ref([])
 const roleOptions = ref([])
+
+// H5（≤768px）抽屉全宽，桌面端保留既有 68% 尺寸；断点与 touchViewport.js 统一
+const { isTouchViewport } = useTouchViewport()
+const drawerSize = computed(() => (isTouchViewport.value ? '100%' : '68%'))
+// H5：系统返回手势（iOS 左沿/Android 返回键）先关抽屉不跳路由；默认 touchOnly，桌面零影响
+useDrawerHistory(visible)
+// H5：面板内向右跟手滑动关闭（指令内部 closest('.el-drawer') 解析面板）
+function handleSwipeClose() {
+  visible.value = false
+}
 
 const { sys_user_sex } = useDict("sys_user_sex")
 
@@ -173,3 +186,50 @@ defineExpose({
   open
 })
 </script>
+
+<!-- 非 scoped：el-drawer 经 teleport 挂到 body，scoped 的 data-v 选择器无法命中其内部元素。
+     桌面样式仍由全局 ruoyi.scss 的 .detail-drawer 承担，此处只做 768 窄屏覆盖，桌面零影响。 -->
+<style lang="scss">
+@media (max-width: 768px) {
+  .detail-drawer.el-drawer .el-drawer__header {
+    padding: 10px 14px 8px;
+    margin-bottom: 0;
+  }
+
+  .detail-drawer .drawer-content {
+    padding: 0 14px 16px;
+  }
+
+  /* 双列表单降为单列：EP 的 .el-col-12 是 flex 0 0 50%，半列在全宽抽屉里仍不足，
+     用更高权重选择器压过，窄屏每项独占一行 */
+  .detail-drawer .el-drawer__body .el-col {
+    max-width: 100%;
+    flex: 0 0 100%;
+  }
+
+  .detail-drawer .drawer-content .section-header {
+    margin: 14px 0 10px;
+    padding-bottom: 6px;
+  }
+
+  .detail-drawer .drawer-content .info-item {
+    padding: 6px 0;
+    min-height: 0;
+  }
+
+  /* 全局规则把 label 钉死 width:200px，窄屏半列里反把取值区挤成逐字竖排；
+     窄屏改为内容自适应宽度、不折行、左对齐，取值区拿剩余宽度 */
+  .detail-drawer .drawer-content .info-item .info-label {
+    width: auto;
+    white-space: nowrap;
+    text-align: left;
+    margin-right: 10px;
+    padding-top: 4px;
+  }
+
+  /* flex 子项默认 min-width:auto 会被长邮箱/长 IP 撑开，归 0 后在区内正常折行 */
+  .detail-drawer .drawer-content .info-item .info-value {
+    min-width: 0;
+  }
+}
+</style>

@@ -925,6 +925,18 @@ onMounted(() => {
   .um-table .col-time { display: none; }
 }
 
+/* H5（≤768px）：TreePanel 侧栏已转为覆盖式抽屉（固定定位脱离文档流），
+   页面容器改纵向排列，让抽屉触发按钮全宽置顶、内容区占满剩余宽度 */
+@media (max-width: 768px) {
+  .tree-sidebar-manage-wrap {
+    flex-direction: column;
+  }
+
+  .tree-sidebar-content .content-inner {
+    padding: 14px;
+  }
+}
+
 /* 右上角列设置工具按钮收敛为描边小按钮 */
 .um-col-toolbar {
   margin-right: 2px;

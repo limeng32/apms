@@ -1,7 +1,30 @@
 <template>
-  <div class="tree-sidebar" :class="{ collapsed: collapsed, resizing: isResizing, 'no-initial-transition': isLoadingFromStorage}" :style="{ width: sidebarWidth + 'px' }">
-    <!-- 右侧拖动条 -->
-    <div v-if="!collapsed" class="resize-handle" @mousedown="startResize" @touchstart="startResize" :class="{ active: isResizing }" />
+  <!-- H5 抽屉触发按钮（桌面端 display:none 不占文档流；点击滑出组织树抽屉） -->
+  <button v-if="isTouchViewport" type="button" class="tree-mobile-trigger" @click="openMobile">
+    <el-icon><OfficeBuilding /></el-icon>
+    <span>{{ title }}</span>
+    <el-icon class="tree-mobile-trigger-arrow"><ArrowRight /></el-icon>
+  </button>
+
+  <!-- H5 抽屉遮罩（桌面不渲染） -->
+  <transition name="tree-mask-fade">
+    <div v-if="isTouchViewport && mobileOpen" class="tree-mobile-mask" @click="closeMobile" />
+  </transition>
+
+  <div
+    class="tree-sidebar swipe-panel"
+    :class="{
+      collapsed: collapsed,
+      resizing: isResizing,
+      'no-initial-transition': isLoadingFromStorage,
+      'is-mobile': isTouchViewport,
+      'is-mobile-open': isTouchViewport && mobileOpen
+    }"
+    :style="{ width: sidebarWidth + 'px' }"
+    v-dialog-swipe="closeMobile"
+  >
+    <!-- 右侧拖动条（移动端抽屉模式隐藏，改由抽屉手势/遮罩关闭） -->
+    <div v-if="!collapsed && !isTouchViewport" class="resize-handle" @mousedown="startResize" @touchstart="startResize" :class="{ active: isResizing }" />
     <div class="tree-header">
       <span class="tree-title" v-show="!collapsed">
         <el-icon><component :is="titleIcon" /></el-icon> {{ title }}
@@ -72,6 +95,10 @@
 </template>
 
 <script setup>
+import { useTouchViewport } from '@/utils/touchViewport'
+import { useDrawerHistory } from '@/utils/useDrawerHistory'
+import { vDialogSwipe } from '@/utils/dialogSwipe'
+
 const props = defineProps({
   // 树形数据
   treeData: {
@@ -190,6 +217,14 @@ const emit = defineEmits([
 ])
 
 const treeRef = ref(null)
+
+// H5（≤768）侧栏转覆盖式抽屉：触摸视口判定与 roster-kit 768 断点统一口径
+const { isTouchViewport } = useTouchViewport()
+const mobileOpen = ref(false)
+// 系统返回手势（iOS 左沿/Android 返回键）先关抽屉不跳路由；默认 touchOnly，桌面零影响
+useDrawerHistory(mobileOpen)
+function openMobile() { mobileOpen.value = true }
+function closeMobile() { mobileOpen.value = false }
 
 // 响应式数据
 const searchKeyword = ref('')
@@ -354,6 +389,8 @@ const handleRefresh = () => {
 // 节点点击事件
 const onNodeClick = (data, node, e) => {
   emit('node-click', data, node, e)
+  // 移动端抽屉模式：选中部门后自动收起，回到列表查看筛选结果
+  if (isTouchViewport.value) mobileOpen.value = false
 }
 
 // 复选框选中事件
@@ -752,5 +789,94 @@ onBeforeUnmount(() => {
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+}
+
+/* ===== H5 触摸视口（与 touchViewport.js 统一 768px 断点）：侧栏转覆盖式左滑抽屉 =====
+   桌面规则全部保持原样，以下改动仅在媒体查询内生效；面板不卸载，关闭态靠位移藏于屏外，
+   保留 el-tree 展开态与搜索词。v-dialog-swipe 拖拽期写内联 transform，松手未过阈值时
+   清理内联样式即回落到这里的 CSS 位移动画，两条通道不冲突。 */
+.tree-mobile-trigger {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  /* 抽屉触发入口：全宽描边按钮，flex 纵向布局下由 align-items stretch 撑满内容列 */
+  .tree-mobile-trigger {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 12px 14px 0;
+    height: 40px;
+    padding: 0 12px;
+    border: 1px solid #e5e9f0;
+    border-radius: 10px;
+    background: #fff;
+    color: #475569;
+    font-family: inherit;
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+    appearance: none;
+    -webkit-tap-highlight-color: transparent;
+
+    &:active {
+      background: #f8faff;
+    }
+
+    .el-icon {
+      font-size: 16px;
+      color: #2563eb;
+    }
+
+    .tree-mobile-trigger-arrow {
+      margin-left: auto;
+      color: #94a3b8;
+    }
+  }
+
+  /* 遮罩：固定定位相对视口（路由过渡结束后祖先无持久 transform） */
+  .tree-mobile-mask {
+    position: fixed;
+    inset: 0;
+    z-index: 2000;
+    background: rgba(15, 23, 42, 0.45);
+  }
+
+  /* 侧栏本体：脱离文档流固定于视口左侧，宽度覆盖内联 width（!important 压过组件内联样式） */
+  .tree-sidebar.is-mobile {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 2001;
+    width: min(84vw, 320px) !important;
+    border-right: none;
+    box-shadow: 4px 0 24px rgba(15, 23, 42, 0.16);
+    transform: translateX(-100%);
+    visibility: hidden;
+    transition: transform 0.28s ease, visibility 0s linear 0.28s;
+  }
+
+  .tree-sidebar.is-mobile.is-mobile-open {
+    transform: translateX(0);
+    visibility: visible;
+    transition: transform 0.28s ease;
+  }
+
+  /* 桌面专属的收起按钮在抽屉模式隐藏（resize-handle 已由模板 v-if 移除） */
+  .collapse-button-container {
+    display: none;
+  }
+}
+
+/* 遮罩淡入淡出：元素仅触摸视口渲染，过渡类置于断点外不影响桌面 */
+.tree-mask-fade-enter-active,
+.tree-mask-fade-leave-active {
+  transition: opacity 0.25s ease;
+}
+
+.tree-mask-fade-enter-from,
+.tree-mask-fade-leave-to {
+  opacity: 0;
 }
 </style>
