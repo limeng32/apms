@@ -4,7 +4,7 @@
 >
 > **文档状态：v1.1（2026-10-30 按已上线实现校准）**
 > v1.0 为实施前基线，模块名、菜单、路由与接口在实现期已收敛为「分组菜单 + 合并页」。
-> 本文已同步现状；**实现事实以 `ruoyi-*` 代码、`patches/` 补丁与 `.trae/documents/` 为准**，
+> 本文是 2026-10-30 的校准快照，不保证覆盖后续变更；**当前实现事实以 `ruoyi-*` 代码和 `patches/` 为准，有效需求以项目边界和已确认的后续决策为准**，
 > 数据库变更只以 `patches/patch-<version>-<时间戳>.sql` 为部署源。
 
 ---
@@ -101,9 +101,9 @@ ruoyi-ui        src/views/apms                         # 18 个页面目录（�
 - 专岗 `home_path` 统一为 `/overview/cockpit`（patch-0.0.7-261008170310）；前端守卫不再按角色分叉，登录后一律落地数据驾驶舱。
 
 
-### 2.3 账号与角色设计（决策已冻结）
+### 2.3 账号与角色设计（按 2026-10 实现校准）
 
-复用若依 `sys_role` + `sys_menu` 的 RBAC，账号分三层；D1–D11 决策全部冻结，权威方案见 [PERMISSION_DESIGN.md](./PERMISSION_DESIGN.md)。
+复用若依 `sys_role` + `sys_menu` 的 RBAC，账号分三层。2026-09 的 D1–D11 历史讨论见 [PERMISSION_DESIGN.md](./PERMISSION_DESIGN.md)，其中专岗导航、首页及写权限等已被后续决策取代；请以本节与当前补丁为实施依据。
 
 | 层级 | 账号/角色 | 说明 | 权限边界 |
 |------|----------|------|---------|
@@ -138,7 +138,7 @@ public List<ApmsAthlete> selectAthleteList(ApmsAthlete a) { ... }
 ```
 
 - **当前运行态**：admin、super 与三个专岗的 `data_scope` 均为 `1`（全部数据），且决策 D3 冻结“本期不做行级数据权限”，因此现网不做行级过滤。
-- **未来启用**：把角色 `data_scope` 调为 2/3/4/5 即按注解生效，无需改业务代码。
+- **未来启用前必须审计接口闭环**：切换角色 `data_scope` 到 2/3/4/5 仅让已接入相应查询的接口按注解过滤；详情、下载、生成、重新生成、删除等按 ID 操作也必须逐一校验对象归属。2026-12-02 静态审查发现报告单记录操作尚缺统一归属门禁，未修复前**不得声称整个系统已具备可靠的行级隔离**。
 - 医疗、测试、报告等运动员从属数据统一 JOIN 到 `apms_athlete.primary_team_id` 应用 DataScope，不另建数据权限体系（如 medical_file → medical_record → athlete.primary_team_id）。
 
 > **DataScope 配置粒度约束（启用前必须遵守）**：由于 `primary_team_id` 指向“队伍”层级（`sys_dept.dept_type=20`），DataScope 实际权限粒度是**队伍级**。
@@ -930,7 +930,7 @@ sys_user（系统登录账号）    sys_dept（机构 → 队伍 → 小组，�
   - 报告与界面统一称“本队内部参考分”，不表述为行业常模。
 
 > **T 分值域与 demo 数据对齐**：标准 T 分范围大致 20～80（±3σ 覆盖 99.7%），报告页柱状图值域设为 20～80。
-> demo [mock.js](file:///prototype/assets/mock.js) 中的 90/82/56/91/75 是旧的 0～100 风格；上线实现与报告页已统一使用 T 分。
+> demo [mock.js](../prototype/assets/mock.js) 中的 90/82/56/91/75 是旧的 0～100 风格；上线实现与报告页已统一使用 T 分。
 
 > **参考组统计量来源与快照**：μ 和 σ 不是算法参数，而是数据参数。
 > - 从 `apms_test_result_value` 按同队伍、同年龄组、同指标的历史数据实时聚合计算

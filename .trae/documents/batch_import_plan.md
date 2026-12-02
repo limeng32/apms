@@ -9,19 +9,19 @@
 
 ## 现状事实（含本轮代码核查确认的三个坑）
 
-- 成绩 CSV 导入后端已存在但为孤儿：`POST /apms/test-result/import/csv` + [CsvResultImportProvider](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-system/src/main/java/com/ruoyi/system/service/apms/impl/CsvResultImportProvider.java)；前端 CsvImportDialog 零引用；无预览、有错整批回滚；成绩 dataSource 现状写 `CSV_IMPORT`。
+- 成绩 CSV 导入后端已存在但为孤儿：`POST /apms/test-result/import/csv` + [CsvResultImportProvider](../../ruoyi-system/src/main/java/com/ruoyi/system/service/apms/impl/CsvResultImportProvider.java)；前端 CsvImportDialog 零引用；无预览、有错整批回滚；成绩 dataSource 现状写 `CSV_IMPORT`。
 - 体态测量无导入接口；dataSource 实际取值小写族：`manual`/`cycle`/`task`/`CSV_IMPORT`/`DEVICE:xxx`。
 
 **坑 1（已核实）：upsert 会静默覆盖当天已有记录。**
-[ApmsBodyMeasureMapper.xml#L68-L76](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-admin/src/main/resources/mapper/apms/ApmsBodyMeasureMapper.xml#L68-L76) 的 selectByUniqueKey 在 sourceTaskId/sourceSessionKey 为空时只按 `athlete_id + measure_date` 命中。导入直调 upsert 会把当天 manual/task/cycle 记录更新掉，且 UPDATE 不带 source/cycle 字段（null 不参与 SET），形成"数值被覆盖、来源仍挂任务/周期"的混合记录。→ **导入禁止走 upsert**。
+[ApmsBodyMeasureMapper.xml#L68-L76](../../ruoyi-admin/src/main/resources/mapper/apms/ApmsBodyMeasureMapper.xml#L68-L76) 的 selectByUniqueKey 在 sourceTaskId/sourceSessionKey 为空时只按 `athlete_id + measure_date` 命中。导入直调 upsert 会把当天 manual/task/cycle 记录更新掉，且 UPDATE 不带 source/cycle 字段（null 不参与 SET），形成"数值被覆盖、来源仍挂任务/周期"的混合记录。→ **导入禁止走 upsert**。
 
 **坑 2（已核实）：运动员姓名匹配是 LIKE 模糊 + 取第一条。**
-XML `a.name LIKE CONCAT('%', #{name}, '%')`，[CsvResultImportProvider#L224-L241](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-system/src/main/java/com/ruoyi/system/service/apms/impl/CsvResultImportProvider.java#L224-L241) 重名取第一条，输入部分姓名会匹配错人。→ **新导入自建精确 resolver**。
+XML `a.name LIKE CONCAT('%', #{name}, '%')`，[CsvResultImportProvider#L224-L241](../../ruoyi-system/src/main/java/com/ruoyi/system/service/apms/impl/CsvResultImportProvider.java#L224-L241) 重名取第一条，输入部分姓名会匹配错人。→ **新导入自建精确 resolver**。
 
 **坑 3（已核实）：导入链路无 DataScope。**
 @DataScope 是方法注解 AOP（@annotation 切点，任意 Spring bean 方法可用），把 SQL 片段写入 BaseEntity.params.dataScope。apms 多数 mapper XML 有 `${params.dataScope}` 占位，但 **ApmsAthleteMapper.xml 完全没有占位符**（花名册列表的 @DataScope 目前实际不生效——既有问题，不在本次范围内修）。→ **resolver 自带 scope 片段的新查询**。
 
-- 数值双层校验已上线：[InputRangeValidator](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-system/src/main/java/com/ruoyi/system/service/apms/InputRangeValidator.java)（字典 hard/warn）。
+- 数值双层校验已上线：[InputRangeValidator](../../ruoyi-system/src/main/java/com/ruoyi/system/service/apms/InputRangeValidator.java)（字典 hard/warn）。
 - RedisCache 封装无 setIfAbsent，但可注入 RedisTemplate 做原子操作；任务成员校验有 `ApmsTaskMemberMapper.selectByTaskAndAthlete(taskId, athleteId)`。
 
 ## 总体设计

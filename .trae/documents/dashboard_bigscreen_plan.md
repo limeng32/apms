@@ -14,7 +14,7 @@
 ## 二、仓库调研结论
 
 ### 前端现状
-- 页面：[dashboard/index.vue](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/views/apms/dashboard/index.vue)，已使用 ECharts 5.6.0（全量 import），数据来自 `getOverview()`，已有 `.rk-chart-grid/.rk-chart-card` 等 roster-kit 卡片样式可复用。
+- 页面：[dashboard/index.vue](../../ruoyi-ui/src/views/apms/dashboard/index.vue)，已使用 ECharts 5.6.0（全量 import），数据来自 `getOverview()`，已有 `.rk-chart-grid/.rk-chart-card` 等 roster-kit 卡片样式可复用。
 - demo 参考：React + recharts + framer-motion，本项目用 Vue3 + ECharts + CSS 关键帧等价实现（不引入新依赖）。
 - 关键动画映射：ECharts 内置入场动画（pie expansion / bar grow，可配 `animationDelay` 按 index stagger）；进度条 CSS `transition:width` 挂载后从 0 生长；卡片 CSS keyframes fade-up + `animation-delay` 错峰；KPI 数字自研 ~40 行的 rAF count-up composable；红色脉冲点 CSS ping 动画。
 
@@ -52,7 +52,7 @@
 ## 四、改动文件清单
 
 ### 后端（1 个文件，无 SQL 补丁）
-- [ApmsDashboardController.java](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-admin/src/main/java/com/ruoyi/web/controller/apms/ApmsDashboardController.java)
+- [ApmsDashboardController.java](../../ruoyi-admin/src/main/java/com/ruoyi/web/controller/apms/ApmsDashboardController.java)
   - 新增注入：`ApmsMedicalRecordMapper`、`RtpRiskEvaluator`（`@Component`，ruoyi-system）、`IRtpRiskService`、`ApmsAthleteMapper`（已有）
   - 在 `overview()` 返回体追加 5 个 key（不动现有 key）：
     - `rtpDistribution`: `{ green, yellow, red, none, total, byTeam: [{team,green,yellow,red,none}] }`
@@ -63,7 +63,7 @@
   - 闭环判定复用 `riskEvaluator.isInjuryClosed`，部位中文映射沿用 medical 前端 code 映射的后端同款 code（bodySite 存的就是 code/名称，直接透传，由前端映射）。
 
 ### 前端（新增 7 个文件 + 改 2 个文件 + 1 个静态资源）
-- 改 [dashboard/index.vue](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/views/apms/dashboard/index.vue)：
+- 改 [dashboard/index.vue](../../ruoyi-ui/src/views/apms/dashboard/index.vue)：
   页头加大屏切换（localStorage 记忆偏好）、时钟；KPI 行换 5 张新卡；行2/行3 门面卡栅格；「详细分析」折叠区包住现有图表（现有图表脚本逻辑整体保留，仅把 initCharts 中的卡片在模板上移位并适配深色 option）；统一 `bigScreen` 状态下传各卡。
 - 新增 `src/views/apms/dashboard/components/`：
   - `dashTheme.js`：ECharts 浅色/深色两套轴、网格、tooltip 常量（从现页面内联常量提取）

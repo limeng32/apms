@@ -2,6 +2,7 @@
 
 > 状态：**已实施，待人工 UAT/生产部署**（代码与本地验收 2026-11-13 完成；SQL/部署仍由人工执行）
 > 日期：2026-11-13
+> **当前有效行为**：P7 退出 Trial 后跳同域正式站 `/`；文中“失效后弹回 Trial 登录”只指不调用 `exitToFormal()` 的未授权导航/守卫，不是退出按钮的终态。
 > 关联文档：edition_split_plan.md（双产品线/双构建架构）、demo_mode_plan.md（一键体验机制）
 >
 > 实施记录（2026-11-13，与 §7 九步对应）：
@@ -10,7 +11,7 @@
 > - 锁定与安全：loginTheme.loadConfig 短路、ClickCaptcha onMounted 短路 + login.vue v-if、loginConfig publicHttp 拦截兜底、auth.js 三函数 fail-closed、permission.js 前置闸门（裁决走 trial.js 纯函数）、pwa.js 锁定跳过、login.vue 四态自动弹框与副作用门控；
 > - 子路径：router 显式 BASE_URL + 4 处 `/index` 修复；
 > - 部署：build.sh `--edition trial` 独立支线（dist-trial → 远端 frontend/trial-dist，不走 deploy.sh）；
-> - 本地验收：三模式构建通过、standard 零 AI 回归、桩测 52+8+24 全过、浏览器冒烟 12 项断言全过（自动弹框/深链弹回/8888 进入/RPA 可用/全程零 /prod-api/退出回登录页）。
+> - 本地验收：三模式构建通过、standard 零 AI 回归、桩测 52+8+24 全过、浏览器冒烟 12 项断言全过（自动弹框/深链弹回/8888 进入/RPA 可用/全程零 /prod-api/；本条当时记录的退出回登录页行为已由 P7 更新为正式站根路径）。
 > - 评审修复（2026-11-13）：
 >   1. P1 入口显隐：`VITE_TRIAL_URL` 只切换「一键体验」校验通过后的去向、不控制显隐（`demoEntryEnabled = demoEnabled`），修正配置后按钮消失导致跳转函数无触发点的缺陷；
 >   2. P2 异常态绕过：路由闸门由 `isDemoMode()` 宽判定改为 `readDemoSessionState().state === 'demo'` 严格判定——broken/storage-error 不再漏过闸门被 `/register`、`/showcase` 白名单放行；网络层 `isDemoMode()` fail-closed 宽判定保持不变，两层分离；trial.mjs T2 同步改为四态矩阵断言（24 项）；
@@ -34,7 +35,7 @@
 - 演示进入方式**保持现有「一键体验 + 8888 口令」交互不变**（DemoPassDialog），不做免口令自动进入；
 - **强制要求一**：进入 Trial（登录页挂载，含深链被守卫弹回的场景）自动弹出口令框，无需手动点击；
 - **强制要求二**：所有演示业务路由（静态/动态/应用内二次导航）必须经过演示会话检查，未进入演示会话只允许访问 Trial 登录入口；
-- 演示态仍是纯前端 mock：零真实 HTTP、静态样本数据、刷新还原、退出演示回登录页。
+- 演示态仍是纯前端 mock：零真实 HTTP、静态样本数据、刷新还原、**退出演示回同域正式站 `/`**（以 P7 和 §7 验收为准）。
 
 ### 1.2 关键约束（已代码取证）
 
@@ -112,7 +113,7 @@ package.json 增脚本：`"build:trial": "vite build --mode trial"`。
 
 1. **login.vue**：锁定态不渲染账号登录/短信登录/注册等真实登录表单，只渲染「一键体验」入口与 DemoPassDialog；口令校验仍走 `enterDemo(8888)` 既有链路；
 2. **permission.js 守卫**：锁定态下若检测不到 demo 会话（手输业务 URL、刷新丢会话等），一律重定向回 trial 登录页；真实 token 登录分支在该构建中不可达；
-3. **退出演示**：DemoBanner/Navbar 的退出动作回到 **trial 自己的登录页**（配合 3.3 的 base 修复），不会落到主站；
+3. **退出演示（P7 最终决策）**：DemoBanner/Navbar 等退出路径经 `exitToFormal()` 回到**同域正式站根 `/`**，不返回 trial 自己的登录页（旧设计已废弃）；
 4. DemoBanner 文案在锁定态追加「演示环境」标识（可选增强，低优先级）。
 
 #### 3.2.0 强制要求一：进入 Trial 自动弹出口令框

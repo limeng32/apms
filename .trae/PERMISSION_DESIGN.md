@@ -2,8 +2,10 @@
 
 > 版本：v1.3（决策已冻结）
 > 日期：2026-09-22
-> 状态：**全部决策已冻结**，可按 §10 拆任务进入实施。
+> 状态：**历史设计记录（部分条款已被 main2 实现取代；不作为当前直接验收依据）**。
 > v1.1 D9：委派权限集合；v1.2 D10：可管理对象边界；v1.3 D11：强制下线（含 F8 Portal 角色变更）；期间将 `nav_visible` 更名为 `portal_mode`，DELEGATABLE 校验细化为「C/F 白名单 + M 祖先闭包」，super 角色集合锁定为 {business_admin}。
+
+> **2026-12-02 适用范围声明**：本文件保存 2026-09 的原始决策及 D9–D11 安全治理背景，不再作为 main2 专岗首页、侧栏与写权限的权威规则。现行专岗首页统一为 `/overview/cockpit`，侧栏已恢复，教练/测量员/队医拥有按岗位分配的写权限（详见 [DESIGN.md §2.3](./DESIGN.md) 与 `patches/patch-0.0.7-261007145310.sql`、`patches/patch-0.0.7-261008170310.sql`）；旧 §3.3、§4、§6 中与此冲突的断言均属历史。D9–D11 的安全原则仍值得回归，但测试需以当前实现校准，见 [权限回归 SKILL](./skills/apms-permission-regression/SKILL.md)。
 
 ---
 
@@ -33,16 +35,16 @@
 
 | 环节 | 实现位置 | 规则 |
 |---|---|---|
-| 超管判定 | [SysUser.isAdmin()](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-common/src/main/java/com/ruoyi/common/core/domain/entity/SysUser.java) | `userId == 1` 即超管，硬编码 |
-| 角色超管判定 | [SysRole.isAdmin()](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-common/src/main/java/com/ruoyi/common/core/domain/entity/SysRole.java#L87-L95) | `roleId == 1`（admin 角色） |
-| 角色集合 | [SysPermissionService.getRolePermission](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-framework/src/main/java/com/ruoyi/framework/web/service/SysPermissionService.java#L37-L50) | userId=1 → 直接下发角色串 `admin`；否则取 `sys_user_role` 关联 |
-| 权限点集合 | [SysPermissionService.getMenuPermission](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-framework/src/main/java/com/ruoyi/framework/web/service/SysPermissionService.java#L58-L88) | userId=1 → `*:*:*`（全权限）；否则按角色汇总菜单 perms |
-| 菜单树 | [SysMenuServiceImpl.selectMenuTreeByUserId](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-system/src/main/java/com/ruoyi/system/service/impl/SysMenuServiceImpl.java#L139-L151) | userId=1 → 全量菜单；否则按角色关联菜单过滤 |
-| 用户信息接口 | [SysLoginController.getInfo](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysLoginController.java#L72-L94) | 返回 user / roles / permissions |
-| 路由接口 | [getRouters](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysLoginController.java#L101-L107) | 返回用户可见菜单构建的前端路由 |
-| 前端路由生成 | [permission.js store](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/store/modules/permission.js) | getRouters 结果转 Vue Router 路由 |
-| 前端路由守卫 | [src/permission.js](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/permission.js) | 首次进入拉 getInfo → generateRoutes → 动态注册 |
-| 无侧栏能力（已有） | [layout/index.vue](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/layout/index.vue#L4-L5) + [app store sidebar.hide](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/store/modules/app.js#L40-L42) | 框架原生支持隐藏侧栏（顶部导航模式即使用此机制），**无需新建布局** |
+| 超管判定 | [SysUser.isAdmin()](../ruoyi-common/src/main/java/com/ruoyi/common/core/domain/entity/SysUser.java) | `userId == 1` 即超管，硬编码 |
+| 角色超管判定 | [SysRole.isAdmin()](../ruoyi-common/src/main/java/com/ruoyi/common/core/domain/entity/SysRole.java#L87-L95) | `roleId == 1`（admin 角色） |
+| 角色集合 | [SysPermissionService.getRolePermission](../ruoyi-framework/src/main/java/com/ruoyi/framework/web/service/SysPermissionService.java#L37-L50) | userId=1 → 直接下发角色串 `admin`；否则取 `sys_user_role` 关联 |
+| 权限点集合 | [SysPermissionService.getMenuPermission](../ruoyi-framework/src/main/java/com/ruoyi/framework/web/service/SysPermissionService.java#L58-L88) | userId=1 → `*:*:*`（全权限）；否则按角色汇总菜单 perms |
+| 菜单树 | [SysMenuServiceImpl.selectMenuTreeByUserId](../ruoyi-system/src/main/java/com/ruoyi/system/service/impl/SysMenuServiceImpl.java#L139-L151) | userId=1 → 全量菜单；否则按角色关联菜单过滤 |
+| 用户信息接口 | [SysLoginController.getInfo](../ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysLoginController.java#L72-L94) | 返回 user / roles / permissions |
+| 路由接口 | [getRouters](../ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysLoginController.java#L101-L107) | 返回用户可见菜单构建的前端路由 |
+| 前端路由生成 | [permission.js store](../ruoyi-ui/src/store/modules/permission.js) | getRouters 结果转 Vue Router 路由 |
+| 前端路由守卫 | [src/permission.js](../ruoyi-ui/src/permission.js) | 首次进入拉 getInfo → generateRoutes → 动态注册 |
+| 无侧栏能力（已有） | [layout/index.vue](../ruoyi-ui/src/layout/index.vue#L4-L5) + [app store sidebar.hide](../ruoyi-ui/src/store/modules/app.js#L40-L42) | 框架原生支持隐藏侧栏（顶部导航模式即使用此机制），**无需新建布局** |
 | 内置对象保护（已有） | checkUserAllowed / checkRoleAllowed | 已拦截对 userId=1 用户、roleId=1 角色的写操作 |
 
 **结论**：super 与专岗账号都可以用「普通用户 + 角色菜单授权」实现；无侧栏模式框架已有现成开关。需要新增的仅是角色上的「无导航模式」语义标识与落地页配置。
@@ -213,10 +215,10 @@
 
 #### 5.4.1 已确认的安全漏洞（代码事实）
 
-前端角色编辑的菜单树对非 admin 确实按自身权限过滤（[selectMenuList](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-system/src/main/java/com/ruoyi/system/service/impl/SysMenuServiceImpl.java#L74-L88)），正常 UI 下 super 看不到系统监控等菜单；**但后端写接口没有对应约束**：
+前端角色编辑的菜单树对非 admin 确实按自身权限过滤（[selectMenuList](../ruoyi-system/src/main/java/com/ruoyi/system/service/impl/SysMenuServiceImpl.java#L74-L88)），正常 UI 下 super 看不到系统监控等菜单；**但后端写接口没有对应约束**：
 
-- [SysRoleController.add/edit](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysRoleController.java#L91-L125) 直接接收客户端提交的 `menuIds[]`；
-- [insertRoleMenu](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-system/src/main/java/com/ruoyi/system/service/impl/SysRoleServiceImpl.java#L293-L310) 将其**原样写入** `sys_role_menu`，未验证「提交的 menuIds ⊆ 当前操作者有权委派的集合」；
+- [SysRoleController.add/edit](../ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysRoleController.java#L91-L125) 直接接收客户端提交的 `menuIds[]`；
+- [insertRoleMenu](../ruoyi-system/src/main/java/com/ruoyi/system/service/impl/SysRoleServiceImpl.java#L293-L310) 将其**原样写入** `sys_role_menu`，未验证「提交的 menuIds ⊆ 当前操作者有权委派的集合」；
 - `checkRoleAllowed` 仅拦截 roleId=1。
 
 攻击路径（绕过前端直调 API）：
@@ -271,7 +273,7 @@ super
 菜单树由 M（目录）/ C（页面）/ F（按钮）组成；M 行通常 `perms=''`、`component=Layout`，无法直接进 perms 白名单。授权勾选时提交的 menuIds 除 C/F 外还会包含其上级 M（如「APMS」目录）。处理规则：
 
 1. 白名单只判定 **C/F 功能节点**（perms 或看板 component）；
-2. 从每个**通过白名单的 C/F** 沿 `parent_id` 向上追溯（用 [selectMenuById](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-system/src/main/resources/mapper/system/SysMenuMapper.xml#L122) 逐级取父节点）直到根，把途经的 **M 祖先**并入，构成 `allowedMenuIds` 闭包；
+2. 从每个**通过白名单的 C/F** 沿 `parent_id` 向上追溯（用 [selectMenuById](../ruoyi-system/src/main/resources/mapper/system/SysMenuMapper.xml#L122) 逐级取父节点）直到根，把途经的 **M 祖先**并入，构成 `allowedMenuIds` 闭包；
 3. 最终只判定 `submittedMenuIds ⊆ allowedMenuIds`。
 
 这样：①功能菜单成树所必需的目录节点不会因无 perms 被误伤；②不属于任何已授权功能祖先的目录（如「系统管理」「系统监控」）不在闭包内，混入即被拒。
@@ -438,8 +440,8 @@ List<SysRole> filterRoles(List<SysRole>, boolean forAssign)
 
 身份解析链路为：`JWT → uuid → Redis 中的 LoginUser → SecurityContext`。
 
-- [JwtAuthenticationTokenFilter](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-framework/src/main/java/com/ruoyi/framework/security/filter/JwtAuthenticationTokenFilter.java#L34-L41) 每次请求直接取用 Redis 缓存的 LoginUser（[getLoginUser](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-framework/src/main/java/com/ruoyi/framework/web/service/TokenService.java#L63-L84)），**不复查数据库**中的用户状态/角色；
-- 现有的 [refreshPermissionByRoleId](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-framework/src/main/java/com/ruoyi/framework/web/service/TokenService.java#L240-L269) 仅在「角色权限本身变更」（PUT /system/role）后刷新持有者权限；
+- [JwtAuthenticationTokenFilter](../ruoyi-framework/src/main/java/com/ruoyi/framework/security/filter/JwtAuthenticationTokenFilter.java#L34-L41) 每次请求直接取用 Redis 缓存的 LoginUser（[getLoginUser](../ruoyi-framework/src/main/java/com/ruoyi/framework/web/service/TokenService.java#L63-L84)），**不复查数据库**中的用户状态/角色；
+- 现有的 [refreshPermissionByRoleId](../ruoyi-framework/src/main/java/com/ruoyi/framework/web/service/TokenService.java#L240-L269) 仅在「角色权限本身变更」（PUT /system/role）后刷新持有者权限；
 - 停用用户、删除用户、改变用户角色、重置密码这些**用户级操作没有任何在线会话处理**。
 
 后果：后台显示账号已停用，该用户已登录的浏览器仍可继续操作直至 token 过期（默认 30 分钟滑动续期），权限语义不成立。
@@ -483,7 +485,7 @@ public void forceLogoutByRoleId(Long roleId)
 - F3 的新旧角色比对：操作前经 `roleService.selectRoleListByUserId(userId)` 取旧集合，与提交 roleIds 比较，不同才调用；
 - F5 三个接口目前在 Controller 中无任何校验，接入时与 D10 对 authUser 系列的门禁改造一起做；
 - F7 在角色 changeStatus 成功后调用 `forceLogoutByRoleId`（角色 edit 接口已有 checkRoleAllowed/refreshPermission 链路；super 仅能对 portal_* 角色操作，由 D10 保证）。
-- **F8 取代 portal 角色的权限热刷新**：[SysRoleController.edit](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysRoleController.java#L127-L131) 成功后，对 **portal_* 角色**不再调用 `refreshPermissionByRoleId`（它只刷新 Redis 中 LoginUser.permissions，前端已加载的动态路由、portalMode、homePath 都不会同步），改为 `forceLogoutByRoleId(roleId)`，持有者下次请求即 401，重新登录后拿到新路由与新 home_path。判定“是否变化”：menuIds 可比对新旧 `sys_role_menu` 集合，home_path 比对旧值；仅改角色名称等不踢。非 portal 角色（仅 admin 可编辑）仍走原 refreshPermission 逻辑。
+- **F8 取代 portal 角色的权限热刷新**：[SysRoleController.edit](../ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysRoleController.java#L127-L131) 成功后，对 **portal_* 角色**不再调用 `refreshPermissionByRoleId`（它只刷新 Redis 中 LoginUser.permissions，前端已加载的动态路由、portalMode、homePath 都不会同步），改为 `forceLogoutByRoleId(roleId)`，持有者下次请求即 401，重新登录后拿到新路由与新 home_path。判定“是否变化”：menuIds 可比对新旧 `sys_role_menu` 集合，home_path 比对旧值；仅改角色名称等不踢。非 portal 角色（仅 admin 可编辑）仍走原 refreshPermission 逻辑。
 
 #### 5.6.4 失效后的链路（前端零改动）
 
@@ -574,7 +576,7 @@ Redis 会话删除
 | # | 范围 | 改动 |
 |---|---|---|
 | FE-1 | user store | state 增加 `portalMode`、`homePath`，getInfo 时写入；登出时清空 |
-| FE-2 | 路由守卫 [permission.js](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/permission.js) | 路由生成后：Portal 模式调 `toggleSideBarHide(true)` 并跳 `homePath`；标准模式确保 `false` |
+| FE-2 | 路由守卫 [permission.js](../ruoyi-ui/src/permission.js) | 路由生成后：Portal 模式调 `toggleSideBarHide(true)` 并跳 `homePath`；标准模式确保 `false` |
 | FE-3 | Layout | 复用现有 `sidebar.hide`；Portal 模式关闭标签页；Navbar 精简（隐藏搜索/全屏/大小屏等装饰项，保留退出与个人中心） |
 | FE-4 | 角色管理页 | 表单增加「专岗模式（标准/Portal 无导航）」开关，勾选即 `portal_mode=1`；勾选时显示「落地页面」下拉；super 编辑 portal 角色时，授权菜单树只呈现 DELEGATABLE 集合（后端 C3 校验为准） |
 | FE-5 | 用户管理页 | UI 门禁：admin 行不渲染；super 自身行禁用删除/停用、**角色选择禁用（角色恒为 business_admin，不可挂 portal_*）**；角色下拉剔除 admin 角色；专岗用户角色单选限制 |

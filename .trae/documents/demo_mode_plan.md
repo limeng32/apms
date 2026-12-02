@@ -16,10 +16,10 @@
 ## 二、现状依据（已核实）
 
 - super 角色 = `business_admin`（patch-0.0.4 SQL L105-114）；APMS 顶级目录 menu_id=2200，下挂 **13 个菜单**（patch-0.0.2 SQL L80-93）：总览看板 dashboard、运动员档案 athlete、指标库 indicator、测试模型库 testModel、测试任务 testTask、测试结果 testResult、体态测量 bodyMeasure、PHV phv、RTP rtp、组合模型 comboModel、组合体能评分 comboScore、医疗记录 medical、报告中心 report；按钮权限点均为 `apms:*`。
-- 动态菜单 100% 由 `GET /getRouters` 下发（[permission store](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/store/modules/permission.js#L35-L54)），结构为 `{name,path,component,meta:{title,icon},children}`，`component:'Layout'/'ParentView'/'apms/xxx/index'` 由前端映射。
-- 业务 API：14 个文件、**101 个接口**，全部经同一 axios 实例 [request.js](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/utils/request.js)；标准 RuoYi 响应 `{code,msg,rows,total,data}`。
-- 登录页无验证码；[login.vue](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/views/login.vue) 通过 LoginRenderer 的 `#form` slot 注入 [LoginFormFields.vue](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/views/login/LoginFormFields.vue)（设计器预览共用，`preview=true`）；提交按钮下方是入口的自然位置。
-- 系统首页 [views/index.vue](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/views/index.vue#L218) 仅依赖 `GET /apms/dashboard/overview`（另有 /apms/dashboard/stats，共 2 个看板接口要 mock）。
+- 动态菜单 100% 由 `GET /getRouters` 下发（[permission store](../../ruoyi-ui/src/store/modules/permission.js#L35-L54)），结构为 `{name,path,component,meta:{title,icon},children}`，`component:'Layout'/'ParentView'/'apms/xxx/index'` 由前端映射。
+- 业务 API：14 个文件、**101 个接口**，全部经同一 axios 实例 [request.js](../../ruoyi-ui/src/utils/request.js)；标准 RuoYi 响应 `{code,msg,rows,total,data}`。
+- 登录页无验证码；[login.vue](../../ruoyi-ui/src/views/login.vue) 通过 LoginRenderer 的 `#form` slot 注入 [LoginFormFields.vue](../../ruoyi-ui/src/views/login/LoginFormFields.vue)（设计器预览共用，`preview=true`）；提交按钮下方是入口的自然位置。
+- 系统首页 [views/index.vue](../../ruoyi-ui/src/views/index.vue#L218) 仅依赖 `GET /apms/dashboard/overview`（另有 /apms/dashboard/stats，共 2 个看板接口要 mock）。
 - 字典走 `GET /system/dict/data/type/{dictType}`（useDict + dict store 带缓存）；APMS 相关字典：apms_position、apms_athlete_status、apms_medical_type、apms_dept_type、sys_user_sex 等（patch-0.0.2 SQL L45-48 等）。
 
 ## 三、总体架构
@@ -51,7 +51,7 @@
 > 因此：
 > - 正式身份 → Cookie `Admin-Token`（30 天，现状不动）；
 > - 演示身份 → sessionStorage **单键** `apms_demo_session`，值为 JSON `{ mode:'demo', token:'demo-static-…' }`——模式与凭证在同一个值里原子同存，从根源上不存在"模式在、token 没了"的半态（标签页隔离，关闭标签即失）；
-> - 所有 sessionStorage 访问包 try/catch（与 [entry.js](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/utils/entry.js#L47-L61) 现有风格一致），但**异常结果不能与"键不存在"合并**——见下方四态模型；
+> - 所有 sessionStorage 访问包 try/catch（与 [entry.js](../../ruoyi-ui/src/utils/entry.js#L47-L61) 现有风格一致），但**异常结果不能与"键不存在"合并**——见下方四态模型；
 >
 > - **最高不变量：Demo 页面无论发生什么存储异常，都绝不退化成真实系统请求。** 因此会话读取必须区分**四态**，而不是"有/无"二态（二态会把"键存在但损坏"误判成普通未登录 → `isDemoMode()` 翻 false 卸载 adapter、`getToken()` 回落真 Cookie → 演示页静默携带真实超管 token 打生产）：
 >
@@ -97,11 +97,11 @@
 >
 >   四态行为闭环：
 >   - **运行中键被改坏（broken）**：`isDemoMode()` 仍 true → **demoAdapter 继续接管，Network 仍零真实请求**；mock 不依赖 token，演示照常可用（顶栏提示"演示状态异常，刷新将退出"）；`getToken()` 为 undefined 也不可能借道真 Cookie；
->   - **broken 状态下 F5**：键仍在且可读出 → 仍是 broken（不是 none）→ 守卫因无 token 导向 /login；[login.vue](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/views/login.vue) 挂载时检测到 broken → `clearDemoSession()` 清掉坏键并提示"演示状态数据异常，已退出演示"，恢复正常登录；重新点「一键体验」写入新键也可自愈；
+>   - **broken 状态下 F5**：键仍在且可读出 → 仍是 broken（不是 none）→ 守卫因无 token 导向 /login；[login.vue](../../ruoyi-ui/src/views/login.vue) 挂载时检测到 broken → `clearDemoSession()` 清掉坏键并提示"演示状态数据异常，已退出演示"，恢复正常登录；重新点「一键体验」写入新键也可自愈；
 >   - **storage-error（演示途中突发，或 F5/全新加载时存储就不可用——三种时机完全同判）**：`isDemoMode()=true`（adapter 不卸载，**任何请求不外发**）+ `getToken()=undefined`（**永不读真 Cookie**）→ permission 守卫按无 token 导向 /login → **login.vue 渲染存储异常阻断页**：「浏览器存储不可用，演示与登录均已暂停，请恢复本地存储后刷新」，普通登录按钮与一键体验入口同时禁用。退出该状态的唯一方式是恢复存储后刷新（回到 none/demo 的正常裁决）；
 >   - **明确接受的取舍**：极少数完全禁用 Web Storage 的浏览器环境下，即使原本走 Cookie 也能工作的普通登录会被一并拦下。这是刻意的安全选择——存储不可用时无法区分"普通访客"与"刚 F5 的演示标签"，而**静默回落 Cookie 会让演示页无提示退化成携带真实超管 token 的生产系统**，后者严重得多；
 >
-> 已核实全项目 12 个文件、33 处凭证消费点（request 拦截器、[plugins/download.js](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/plugins/download.js)、medical/report 的 fetch、FileUpload/ImageUpload/ExcelImport/CsvImport/Editor 等 5 个上传组件、permission 守卫）**全部统一经 `getToken()` 取 token**，且 adapter 安装闸口与下载/上传守卫全部经 `isDemoMode()`——两个判断同源于 `readDemoSessionState()`，且除 none 外的全部异常态一律 true/undefined，物理上不可能一个翻 false 一个回落。由此安全承诺成立：**演示页面在任何损坏/异常/刷新组合下，要么本地 mock，要么停在阻断页，永远不会携带真实凭证请求生产**。
+> 已核实全项目 12 个文件、33 处凭证消费点（request 拦截器、[plugins/download.js](../../ruoyi-ui/src/plugins/download.js)、medical/report 的 fetch、FileUpload/ImageUpload/ExcelImport/CsvImport/Editor 等 5 个上传组件、permission 守卫）**全部统一经 `getToken()` 取 token**，且 adapter 安装闸口与下载/上传守卫全部经 `isDemoMode()`——两个判断同源于 `readDemoSessionState()`，且除 none 外的全部异常态一律 true/undefined，物理上不可能一个翻 false 一个回落。由此安全承诺成立：**演示页面在任何损坏/异常/刷新组合下，要么本地 mock，要么停在阻断页，永远不会携带真实凭证请求生产**。
 >
 > **关键机制 1：初始化必须交给真实链路，enterDemo 不预填身份。**
 > permission.js 只有在 `userStore.roles.length === 0` 时才执行 `getInfo() → generateRoutes() → addRoute()`；
@@ -146,7 +146,7 @@
 
 ### 修改（7 处，均为小改；permission.js 零改动）
 
-1. [utils/auth.js](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/utils/auth.js)（P0 四态会话 + fail-closed，正式 `setToken/removeToken` 一行不动）
+1. [utils/auth.js](../../ruoyi-ui/src/utils/auth.js)（P0 四态会话 + fail-closed，正式 `setToken/removeToken` 一行不动）
    - 实现 §三四态模型：`DEMO_SESSION_KEY/DEMO_TOKEN_PREFIX` 常量、`readDemoSessionState()`（none/demo/broken/storage-error 四态，**`raw===null` 与 JSON.parse 抛错必须分别返回 none/broken；外层 getItem 抛错返回 storage-error，三者禁止合并**）、`isDemoMode()`（demo/broken/storage-error 恒 true，纯函数无内存标志）、`getToken()`（仅 demo 返回 demo token；broken/storage-error 无条件 undefined；none → `Cookies.get(TokenKey)||Cookies.get(LegacyTokenKey)`）；
    - 会话写入/清除原语：
      ```js
@@ -160,15 +160,15 @@
      ```
    - auth.js 保持为**无业务依赖的叶子模块**：四态原语、`isDemoMode/getToken` 全部在此，裁决过程**无状态**（不引入运行时标志/可变分支，杜绝"标志在 F5 后归零导致回落"）；demo.js 只导入组合，杜绝循环依赖；
    - 正式 `setToken`（30 天 Cookie）/`removeToken`（清新旧 Cookie）保持原样，demo.js 永不调用它们。
-2. [LoginFormFields.vue](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/views/login/LoginFormFields.vue)
+2. [LoginFormFields.vue](../../ruoyi-ui/src/views/login/LoginFormFields.vue)
    - 新增 prop `demoEntry: Boolean`（默认 false）；提交按钮下方渲染居中小号文字按钮「一键体验演示环境 →」，`emit('demo')`；
    - 设计器预览 `preview=true` 时不渲染（设计器侧零影响）。
-3. [login.vue](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/views/login.vue)
+3. [login.vue](../../ruoyi-ui/src/views/login.vue)
    - `#form` 内给 LoginFormFields 传 `:demo-entry="isDemoEnabled()"`、`@demo="dialogVisible=true"`；挂载 `DemoPassDialog`；
    - 口令正确 → `await enterDemo()` → `router.replace('/apms/dashboard')`；
    - **broken 自愈**：页面挂载时若 `readDemoSessionState().state === 'broken'`（坏键导致守卫跳回登录页），`clearDemoSession()` 清掉坏键并 `ElMessage.info('演示状态数据异常，已退出演示模式')`，此后正常登录/重新进入演示均可；无坏键时零行为；
    - **storage-error 阻断页（P0）**：状态为 storage-error 时，不渲染登录表单与一键体验入口，改为整页提示「浏览器存储不可用，演示与登录均已暂停，请恢复本地存储（sessionStorage）后刷新页面」（含"重试"按钮 = `location.reload()`）；**普通登录也一并禁用**——这是刻意取舍，避免无存储环境下裁决不出 none/demo 而发生任何回落。
-4. [request.js](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/utils/request.js)（两处）
+4. [request.js](../../ruoyi-ui/src/utils/request.js)（两处）
    - **请求拦截器**中（仍返回 config）挂 adapter：
      ```js
      if (isDemoMode()) {
@@ -188,13 +188,13 @@
      }
      ```
    - 普通 JSON 链路照常走现有响应拦截器（200 解包 / 601 warning / 500 error），API 文件与页面组件无感知。
-5. [plugins/download.js](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/plugins/download.js)（防御性）
+5. [plugins/download.js](../../ruoyi-ui/src/plugins/download.js)（防御性）
    - 该插件用的是**裸 `axios`**（非 service 实例），adapter 换不到；目前仅代码生成器 tool/gen、tool/build 使用，不在演示菜单内，但为杜绝真实请求，在 `name()/resource()/zip()` 三个方法顶部各加同一个 `isDemoMode()` 守卫（warning + return）。
 6. **APMS 页面内的原生 fetch 下载/上传点（组件层守卫，adapter 与 download() 都管不到原生 fetch / el-upload）**：
-   - [medical/index.vue](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/views/apms/medical/index.vue#L480-L486) `handleDownload()`（`fetch()` 带 Bearer 下附件）顶部：演示态 `ElMessage.warning('演示环境暂不支持附件下载'); return`；附件 el-upload 演示态 `:disabled="isDemoMode()"` 并提示；
-   - [report/index.vue](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/views/apms/report/index.vue#L396-L402) 报告下载 `fetch()` 处同样守卫；
+   - [medical/index.vue](../../ruoyi-ui/src/views/apms/medical/index.vue#L480-L486) `handleDownload()`（`fetch()` 带 Bearer 下附件）顶部：演示态 `ElMessage.warning('演示环境暂不支持附件下载'); return`；附件 el-upload 演示态 `:disabled="isDemoMode()"` 并提示；
+   - [report/index.vue](../../ruoyi-ui/src/views/apms/report/index.vue#L396-L402) 报告下载 `fetch()` 处同样守卫；
    - 阶段 1 全局排查其余 `fetch(`、`new FormData` 直传点（头像等），演示态一并禁用；附件删除按钮（走 delMedicalFile → service）由 mock handler 正常支持（内存删除+成功提示）。
-7. [store/modules/user.js](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/store/modules/user.js)
+7. [store/modules/user.js](../../ruoyi-ui/src/store/modules/user.js)
    - **getInfo() 不改**：mock 返回体已按其契约构造（user/roles/permissions/portalMode/homePath/密码标志），由它原样完成身份填充；
    - `logOut()` **最前面加演示态分支，短路真实 logout API 与 Cookie 清理**：
      ```js
@@ -214,8 +214,8 @@
        })
      }
      ```
-   - 三个调用方（[Navbar L127](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/layout/components/Navbar.vue#L127) → `location.href='/index'`、[request.js 401 L90](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/utils/request.js#L90) → 同、[lock.vue L124](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/views/lock.vue#L124)）`.then` 后的跳转保持不变：整页加载后守卫见 sessionStorage 已空、若正式 Cookie 也不在则回 /login；**若同 host 恰有真实登录 Cookie（别的标签登的），则进入真实系统——这是正确行为，不构成串号**。
-8. [permission.js](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/permission.js) —— **零改动，仅确认两点**：
+   - 三个调用方（[Navbar L127](../../ruoyi-ui/src/layout/components/Navbar.vue#L127) → `location.href='/index'`、[request.js 401 L90](../../ruoyi-ui/src/utils/request.js#L90) → 同、[lock.vue L124](../../ruoyi-ui/src/views/lock.vue#L124)）`.then` 后的跳转保持不变：整页加载后守卫见 sessionStorage 已空、若正式 Cookie 也不在则回 /login；**若同 host 恰有真实登录 Cookie（别的标签登的），则进入真实系统——这是正确行为，不构成串号**。
+8. [permission.js](../../ruoyi-ui/src/permission.js) —— **零改动，仅确认两点**：
    - 原计划的「demo token 但无标记 → removeToken 回登录页」边缘防护**整段删除**：凭证改为 sessionStorage 单键后，新标签天然读不到演示会话（`getToken()` 回落到 Cookie），不存在需要清除的共享态；
    - 既有顺序天然正确：`isShowcaseHost()` 收敛在最前，展示域不进 token/用户/动态菜单逻辑；演示态只可能出现在业务域。
 
@@ -284,7 +284,7 @@ handler 一律 `getDb()` 取库，不自行持有引用（避免 reset 后操作
 
 ### 请求规范化 normalizeRequest（P0：不规范化则所有列表接口全 MISS）
 
-**仓库真实行为**（[request.js L34-40](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/utils/request.js#L34-L40)）：请求拦截器在 adapter 执行**之前**就对 GET 做了改写——
+**仓库真实行为**（[request.js L34-40](../../ruoyi-ui/src/utils/request.js#L34-L40)）：请求拦截器在 adapter 执行**之前**就对 GET 做了改写——
 `config.url = config.url + '?' + tansParams(config.params); config.params = {}`（tansParams 还会把对象参数编码成 `params[beginTime]=..` 形式）。
 因此 demoAdapter 拿到的 config 永远是 `url='/apms/athlete/list?pageNum=1&pageSize=10&name=..'`、`params={}`。若 handler 直接拿 `config.url` 匹配，所有列表接口全部命中不了：strict 下一片"接口尚未实现"，lenient 下一片空列表——**有菜单、没数据**。
 
@@ -337,7 +337,7 @@ handler 契约：
 - **覆盖率脚本是上线门禁**（§八）：扫描 `src/api/**/*.js` 提取全部 url+method 与 handler 表比对，未覆盖项必须清零才允许阶段 3 验收。
 
 ### 菜单树蓝本
-`fixtures/system.js` 的 getRouters 数据**以 dev 真实接口返回为蓝本**：实施时用 admin/admin123 在本地 dev 获取 token 后 `curl /prod-api/getRouters`（或经 vite 代理），摘取 APMS 子树（2200 及其 13 子菜单）固化为 JSON，保证 name/path/component/meta 结构零偏差；仅保留 APMS 目录（演示态不展示系统管理等非业务菜单，符合「APMS 模块展示」定位；首页路由 /index 仍可直达）。
+`fixtures/system.js` 的 getRouters 数据**以 dev 真实接口返回为蓝本**：实施时使用本地 dev 环境提供的授权测试账号和临时凭据获取 token 后 `curl /prod-api/getRouters`（或经 vite 代理），摘取 APMS 子树（2200 及其 13 子菜单）固化为 JSON，保证 name/path/component/meta 结构零偏差；仅保留 APMS 目录（演示态不展示系统管理等非业务菜单，符合「APMS 模块展示」定位；首页路由 /index 仍可直达）。
 
 ## 六、安全与边界
 

@@ -267,60 +267,21 @@ indicator/testTask/testResult/comboModel/medical/report/testModel 及 system/use
 - 固定宽控件撑破弹窗事故：el-select 内联 `width:340px` 在 375px 视口超宽 40+px，把整个 body 撑出横滚（表现为弹窗整窗能横晃）。修法：768 断点条带纵排 + select `width:100% !important`，body `overflow-x:hidden` 兜底——以后再漏一个固定宽控件也不会撑晃整窗。
 - 历史值带出 UX：已有成绩自动回填时用淡蓝底（`.is-echo`）与用户新输入区分，并配 touched 双态——带出值不修改不进提交体（防止把历史成绩重复入库为新 attempt）；模型多字段记录任一字段被改时按整模型非空字段快照提交，避免新记录丢字段。统计行明示「已带出 N 格，修改后才作为新尝试提交」。
 
-### 5.6 模态框右滑关闭：vDialogSwipe 指令 + SwipeDialog 全局包装（三起真实事故沉淀）
+### 5.6 模态框手势与浮层方向（当前执行规则）
 
-指令在 `src/utils/dialogSwipe.js`，与 `vDrawerSwipe` 同构并复用 `touchViewportActive/findHorizontalScroller` 内核（阈值、边缘判定完全一致）。本仓 69 个 el-dialog 分散在 49 个 SFC，**不要做 document 全局委托**，以下事故已证明该路线不可行。
+- `<el-dialog>` 已由 `src/components/SwipeDialog/index.vue` 全局包装；**新写弹窗不再逐页复制关闭手势代码**。关闭必须沿 ElDialog 原有 `handleClose()` / beforeClose 路径。
+- 自定义 teleport 浮层不由包装接管：使用 `.swipe-panel` 与 `v-dialog-swipe`；从**右侧**进入时向右关闭，从**左侧**进入（如 TreePanel）用 **`v-dialog-swipe:left="closeFn"`** 向左关闭。
+- 带自定义横向操作、不能交由关闭手势接管的控件加 `.dialog-swipe-ignore`；原生横滚优先放行。
+- 禁止 document 级全局手势委托、模拟点击 X/Escape 或直接 emit update:modelValue 绕开现有关闭链路。这些方案曾引起重开消失和闪烁。
+- 若涉及动画冲突、嵌套弹窗、特殊横滑容器或手势内核修改，**再读** [dialog-swipe-notes.md](./references/dialog-swipe-notes.md)，保留了完整的事故和恢复时序。
 
-事故一：委托方案导致「再次打开弹窗消失」。
+### 5.7 H5 日期选择器（2026-12 实现同步）
 
-- 委托在 `.el-dialog` 上写内联 transform 跟手，而 EP 自身开关动画也用 transform 作用同一元素；内联样式清理靠两层 setTimeout，el-dialog 默认不销毁 DOM，快速重开时残留的 `translateX(100vw)` 压过进场动画，弹窗停在屏外。
-- 模拟点击 `.el-dialog__headerbtn`/派发 Escape 是旁路通道，与组件 v-model 链路脱节；组件卸载后游离定时器仍操作旧节点，嵌套弹窗时序更乱。
-- 正解是指令模式：与组件同生命周期，`unmounted` 必然移除监听并清理内联样式，touchstart 再防御性清一次；不模拟 DOM 事件。
+- 统一断点 **≤768px**。全局 `src/utils/mobilePickerReadonly.js` 在日期组件触摸捕获时把 `.el-date-editor input` 设为只读，以防原生软键盘盖住日历；离开该断点后恢复输入。初始化入口见 `src/main.js`。
+- `el-date-picker` 的 `date`、`daterange` 等均复用该全局行为；**不要为每个页面再写独立 readonly/focus/blur 黑科技**，不要禁用普通文本或搜索输入的键盘。
+- `src/assets/styles/ruoyi.scss` 在 H5 断点把 `daterange` 的双月历改为**纵向堆叠**，日期范围触发器统一满宽；不可为了局部页面好看恢复为并排双月历或给日期弹层写互相覆盖的固定宽度。
+- 验证手机断点点击日期不唤键盘、面板仍可选；横竖屏跨断点恢复；日期范围双月历不横向裁切，桌面端仍可手动输入。
 
-首选落地方案：SwipeDialog 全局包装（已落地，新弹窗零改动自动受益）。
-
-- `src/components/SwipeDialog/index.vue` 包装真 ElDialog（内部 `import { ElDialog }` 直接引用模块，不走全局解析故无递归），main.js 在 `app.use(ElementPlus)` **之后** `app.component('ElDialog', SwipeDialog)` 覆盖注册，所有 `<el-dialog>` 解析到包装版；ElMessageBox/ElDrawer 内部引用模块对象，不受影响。
-- 包装只做两件事：默认插槽外包无样式 `.dialog-swipe-host` div 挂指令；`inheritAttrs:false` + `v-bind="$attrs"` 全量透传 props/事件，footer/header/title 具名插槽原样透传且 header 作用域参数 `{ close,titleId,titleClass }` 用 `v-bind="slotProps"` 整体带出。
-- **关闭通道必须调 ElDialog expose 的 `handleClose()`（ref 调用），不要自己 emit update:modelValue**：仓内存在 `:model-value` 单向绑定 + `@close` 自管 visible 的弹窗（ImportPreviewDialog/ComboScoreReport 等），它们不监听 update:modelValue，裸 emit 关闭无效；handleClose 与点 X 同路径（beforeClose 拦截 → close 事件 → update:modelValue），两种绑定模式都通，beforeClose 自定义拦截也保留。
-- 指令幂等：panel 上打 `__dialogSwipeBound` 标记，包装层与任何历史手动挂载共存时先挂载者接管，unmounted 清标记。
-- 前置排查（包装前已全量 grep 确认）：无 `.el-dialog > .xxx` 直接子选择器（多包一层 div 不会断 scoped 样式，插槽元素仍带使用方 data-v）；无 el-dialog 老 `:visible` 写法（命中的都是自定义组件 props）；无 ref 直接调 el-dialog 实例的用法。
-
-备选：个别 SFC 手动挂指令（全局包装不适用时才用）。
-
-```vue
-<el-dialog v-model="visible" append-to-body>
-  <div class="dialog-swipe-host" v-dialog-swipe="() => (visible = false)">
-    <!-- 默认插槽内容；host 是无样式单根包裹层 -->
-  </div>
-  <template #footer>...</template>   <!-- 具名插槽必须是 el-dialog 直接子节点 -->
-</el-dialog>
-```
-
-- **#footer 包进 host div 会编译失败**（SFC 500：具名插槽找不到组件宿主），宿主 div 只包默认插槽内容。
-- 嵌套弹窗（如手动录入里的设备采集子弹窗，teleport 到 body）经全局包装各自独立，`closest('.el-dialog')` 天然只解析最近面板，右滑子弹窗不会带动外层。
-
-事故二：手势关闭「闪一下」而点 X 不闪。
-
-- EP 离场是 CSS **@keyframes**（`dialog-fade-out`/`modal-fade-out`，作用在 `.el-overlay` 与 `.el-overlay-dialog`），其 0% 关键帧 `opacity:1; transform:translateZ(0)` 优先级高于普通内联样式。手势先把弹窗内联到 `translateX(100vw)`，close 瞬间关键帧把它从屏外拉回原位再播淡出 = 闪烁；点 X 无内联样式所以不闪。
-- 修复三阶段时序：①手势自己的 transition 跟手滑出（220ms）；②close 前一帧对 `.el-overlay`/`.el-overlay-dialog` 设 `animation:none !important` 再切 v-model，元素保持滑出终态；③等过 EP 离场窗口（300ms+余量，常量 EP_LEAVE_MS=380）overlay 已 `display:none` 后再清全部内联样式，切换不可见。
-- `clearInline` 必须连 `animation` 残留一起清，否则压制带到下次打开，弹窗无淡入直接出现；定时器保存句柄，清理/卸载时可取消。
-- el-drawer 的 vDrawerSwipe 同构存在相同隐患（EP drawer 离场也是 keyframes），仅因滑出方向与离场方向接近、跳变不明显而未被反馈；修法可直接复用同一套压制。
-
-自定义 teleport 浮层（非 el-dialog）的接入：`.swipe-panel` 约定。
-
-- 全局包装只接管 el-dialog；项目里还有自定义浮层（RPA 助手 `ai/plugins/rpa/AssistantPanel.vue`：teleport 到 body 的 bottom sheet，H5 下 85vh 底部上滑、桌面右侧 420px 栏），它们不经过组件解析，包装覆盖不到。
-- 接入零新逻辑：浮层根节点加 `class="swipe-panel"` 并挂 `v-dialog-swipe="() => 浮层自己的关闭函数()"`。指令面板解析为 `closest('.el-dialog') || closest('.swipe-panel')`，手势内核（门控/阈值/横滚放行/幂等/吸附时序）原样复用。
-- 自定义浮层没有 `.el-overlay`，overlay/overlayDialog 解析为 null，遮罩淡出与 EP 关键帧压制自动跳过（各调用点有 null 保护）；v-if 卸载型浮层在吸附滑出（220ms）后整体移除，元素已在屏外，无突变。
-- 与既有遮罩裁决共存：RPA 面板的 useMaskDismiss 在 pointerdown 记录手势起源于面板内，touchend 合成的 click 被判为内部点击不误关；纵向消息列表靠指令的横向意向判定（|dx|>|dy|×1.2）正常滚动。
-- 新写自定义浮层照此打标，不要复制手势代码，也不要把业务类名写进指令。
-- 关闭方向跟浮层锚定缘走：指令默认只接受向右拖（右锚定 el-dialog/right bottom sheet）；**左锚定浮层（从左缘滑入的侧栏抽屉，如 TreePanel 组织树）必须挂 `v-dialog-swipe:left="closeFn"`**，只接受向左拖，把面板推回滑入来源的左缘。逆方向位移阻尼为 0、不关闭；阈值/横滚放行/吸附时序两方向同构。判断口诀：用户手指往哪个方向能把面板推回它进来的边缘，就用哪个方向。
-
-豁免面 `.dialog-swipe-ignore`：
-
-- `findHorizontalScroller` 只认 `overflow-x:auto/scroll` 的容器；`overflow-x:hidden` 但自带横滑语义的自定义面（网格录入的测项翻页列表 `.rg-mlist`）识别不了，横滑翻页会被误接管为关闭手势。
-- 这类容器显式打 `class="dialog-swipe-ignore"`，指令 touchstart 命中即整体放行；新增同类横滑组件照此打标，不要改手势内核。
-- 输入控件不做触摸豁免：指令只在确认横向意向（|dx|>|dy|×1.2）后才接管，输入框内的纵向滚动/文本选择走竖向分支不被阻断，横向右拖则与面板其他区域一致执行关闭，与 vDrawerSwipe 行为保持统一。
-- 适用范围：SwipeDialog 已全局接管全部 el-dialog（含 system/monitor/tool 框架页与业务 CRUD 弹窗），新写弹窗无需任何手势代码；el-drawer 仍用 vDrawerSwipe，`.el-dialog`/`.el-drawer` 类名互斥，两套手势不叠加。
 
 ## 6. 验证流程（轻量优先，禁止无头浏览器）
 
@@ -333,12 +294,8 @@ indicator/testTask/testResult/comboModel/medical/report/testModel 及 system/use
 7. **SCSS/样式改动的最终门禁是完整 build，不是 dev 探针**（真实构建事故）：SFC scoped 样式块在 dev 下按需转译，curl 探针只取到 JS 转换结果（200、无 Transform failed），GetDiagnostics 也可能 0 错误，但 `vite build` 全量编译所有 SCSS 时才暴露语法错误。凡改动 `.vue` 的 `<style lang="scss">` 或 `.scss` 文件，合入前必须在 ruoyi-ui 目录跑 `npx vite build --mode standard` 确认 `✓ built`，不能以探针 200 替代。
    - 高频陷阱：SCSS 块注释 `/* ... */` 内部**禁止出现 `*/` 字符序列**——如注释里写 `rk-person-*/rk-mono`、`a-*/b`，第一个 `*/` 会提前闭合注释，其后文字与声明游离到规则外，build 报 `[sass] Error: expected "{"`（dev 不报错）。需列举类名时改写为「rk-person 系列与 rk-mono」等不含 `*/` 的表述。
    - 排查 grep：`grep -rn '\*/.\+\S' src --include=*.vue --include=*.scss` 扫「行中 `*/` 后还有非空白字符」的可疑写法；注意区分 script 块内合法的 JS 行内注释（如 `} catch { /* 忽略 */ }`），JS 上下文不经 Sass 解析，不算隐患。
-8. **el-table 页面 H5 滚动两条红线**（组织架构页连续返工的真实事故）：
-   - **禁止给 el-table 的 `.el-scrollbar__wrap` 加 `touch-action: pan-x`**。pan-x 的规范语义是「该元素上**起始**的手势垂直平移被浏览器完全禁用」，**不是**把纵向滚动转交给祖先；该 wrap 覆盖整张表，加了之后手指在表格行上纵滑页面纹丝不动（用户原话：不能在部门列表上纵向滚动，不可接受）。auto-height 表格纵向不溢出时，默认 `touch-action:auto` 的原生 scroll chaining 会自动把纵滑链给外层 `.app-main`（overflow-y:auto），横滑则由 wrap 自身处理，双向都正常，无需任何 touch-action 干预。`touch-action:none/manipulation` 仅可用于自己 JS 接管手势的悬浮球/验证码/动画控件，禁止用于滚动容器。
-   - **同元素双类的负 margin 补偿不能在小屏只改 padding**。`.app-container`（padding:20）与页面满铺类（如 `.dm-page` 的 margin:-20）若在**同一元素**（花名册页是两层嵌套，本框架页是同元素），H5 断点把 padding 调小而 margin 仍为 -20，净位置 = -20+小padding 为负，内容跑到视口外（标题左缘被裁，几何夹具实测 -5px），还制造幻影滚动行程（实测 137px 死滚动区，表现为"滚不到底"）。修法：H5 断点直接 `margin:0`，padding 即真实内缩。排查口诀：页面级滚动/裁切异常先算「同元素 margin+padding 净值」是否为负，再查滚动容器的 touch-action。
-   - 几何类争议不要只靠截图推断：写最小 HTML 夹具（复刻 app-main 的 `height:100dvh;overflow-y:auto` + 目标类规则），用固定宽容器+显式类（不依赖浏览器视口/媒体查询），经浏览器代理读 `getBoundingClientRect` 与 scrollTop 实测，旧/新方案同页对照。
-   - **el-table 树表子级缩进在窄列丢失（长名组贴左、短名组正常）**：EP 树单元格 `.cell` 默认 `white-space:normal`，内部是 `[.el-table__indent(inline，内联 padding-left=level×indent) + .el-table__expand-icon/.el-table__placeholder(inline) + 插槽(inline-flex)]` 同一行盒。当 indent+占位+头像+长文本总宽超过列宽，inline-flex 插槽被折到第二行并从 cell 左缘重排，第一行 indent 被 `.cell` 的 `overflow:hidden` 裁掉——缩进视觉消失；短名行一行放得下故不折行，造成**同层级表现不一致**（与数据脱挂无关，纯 CSS 行盒换行）。修法：树表 `:deep(.cell){ white-space:nowrap }`，三者恒处同一行盒，超宽交 el-table 横滚；名称省略号由插槽内 ellipsis 兜底。注意两道防线：插槽根节点不能是块级（历史事故）、cell 不能允许折行（本事故），缺一不可。排查用夹具测同级行 `indent span 的 computed paddingLeft` 与头像 `getBoundingClientRect().left`——padding 正确但头像 x 不随 level 递增即折行所致。
-   - **nowrap 修复的连带缺陷：inline-flex 插槽被 shrink-to-fit 压成省略号（长名组头像名称全消失只剩「...」，短名组正常）**。加 nowrap 后不折行了，但 inline-flex 插槽内的 name 若带 `min-width:0`，在缩进前缀占掉大量宽度后（三级 indent72+占位20=92px，cell 内容区仅 ~192px，剩余 ~100px），flex item 被允许收缩，6 字长名单元需求 ~126px 被压进 100px，name 的 ellipsis 退化成「...」、头像被挤缩；演示版短名（≤5 字、层级浅）需求小于剩余空间故不触发——这就是「演示正常、正式异常」的典型环境差异。
-     - **被证伪的修法（勿再用）**：给插槽加 `width: max-content`。桌面 Chrome 夹具里有效，但微信 iOS WKWebView 对「overflow:hidden 祖先内 inline-flex + max-content」的处理不同，正式环境实测仍被压成省略号。任何依赖宽度关键字内核实现差异的方案都不可靠。
-     - **确定性修法（数学留量，不依赖内核行为）**：① 名称 el-table-column 的 min-width 按「最深层级前缀 + 最长名称」测算留足——三级前缀 92 + 单元(头像28+gap10+6字名88=126) = 218，加 cell padding 28 → 列宽 ≥246，取 260；空间充足时 shrink-to-fit 天然不收缩。② name 去掉 `min-width:0`，flex item 恢复默认 min-width:auto（内容首选宽），不被压缩；ellipsis 仅保留给 8 字以上极端超长名兜底。min-width 只是地板，桌面宽屏列仍自动拉伸，无回归。
-     - **验证手段教训**：桌面浏览器代理无法改视口（无 setViewportSize/CDP 权限），自写静态 HTML 夹具又复刻不了 EP el-scrollbar 的精确宽度链路（table-layout:fixed 下列宽被 colgroup 硬约束，手写 table 会把 .cell 撑到 table 宽而漏复现）。此类 WKWebView 专有布局问题，以几何测算（列宽 ≥ 前缀+内容+padding）做确定性保证 + 完整 build/桩测，最终必须由用户真机确认；不要凭桌面夹具的 PASS 宣称修复成功。
+8. **el-table H5 滚动/树表缩进（必守红线）**：
+   - 禁止对 `.el-scrollbar__wrap` 写 `touch-action: pan-x`，会阻断列表上的纵向页面滚动；保持原生 `auto`。
+   - `.app-container` 与页面满铺类若在**同一元素**，H5 下避免负 margin 与缩小 padding 形成负净值；检查页面裁切与虚假滚动。
+   - 树表 `.cell` 需要 `white-space:nowrap` 保持层级 indent 与插槽同一行；同时按“最深缩进 + 最长名称 + 内边距”设置名称列最小宽度，避免只剩省略号。特殊 iOS WKWebView 场景不能单凭桌面夹具判断成功。
+   - 涉及上述问题再读 [table-touch-incidents.md](./references/table-touch-incidents.md) 的复现机制、算例与错误修法。

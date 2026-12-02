@@ -1,8 +1,9 @@
 # 领导看板图表配置化 + 跑马灯 + 大屏模式 · 设计方案
 
-> 状态：**方案待评审**
+> 状态：**独立提案，待评审（图表配置化和跑马灯未因“大屏门面区”上线而自动获批）**
 > 日期：2026-09-21
 > 范围：APMS 领导看板（`ruoyi-ui/src/views/apms/dashboard/index.vue`，路由「总览看板」）
+> **区别说明**：[dashboard_bigscreen_plan](./documents/dashboard_bigscreen_plan.md) 记录已实现的 KPI/风险/伤病/PHV 门面区和深色切换；**不代表**本文“可配置图表 + 跑马灯/自动轮播”全部实施。实施前须与当前页面重新核对。
 > 技术栈：RuoYi-Vue 3.9.2 / Spring Boot / MyBatis（XML）/ Vue3 + Vite + Element Plus + Pinia + **ECharts 5.6.0**
 >
 > **已确认的需求方向**
