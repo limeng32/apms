@@ -1,8 +1,8 @@
 # APMS 演示模式 · 正式页面开发/重构后的同步维护指南
 
-> 配套文档：[demo_mode_plan.md](./demo_mode_plan.md)
+> 文档类别：现行维护规范。旧演示实施计划已整合至本文，原稿保留于 Git 历史。
 > 适用范围：`ruoyi-ui`（Vue3 + Element Plus + Vite + Pinia）「一键体验」演示模式
-> 最后更新：2026-09-29
+> 代码校准：2026-12-02（main2@1e24ee4a；本次未做运行验收）
 
 ## 一句话结论
 
@@ -43,10 +43,10 @@
 ## 三、每次重构后的三道闸
 
 ```bash
-# 1. API 覆盖率门禁：扫 14 个 api 文件全部接口与 handler 路由表比对，缺一个即退出码 1
+# 1. API 覆盖率：按当前 API 与 handler 比对，内联请求另查
 node .trae/demo-tests/coverage.mjs
 
-# 2. 桩测：42 项用例（含 strict 模式下 43 个真实页面请求零 MISS）
+# 2. 桩测：执行当前脚本，数量随业务扩展变化
 node .trae/demo-tests/run.mjs
 
 # 3. 编译兜底
@@ -99,14 +99,36 @@ route('get', '/apms/xxx/list', (ctx) => paginate(rows, ctx.query, [
 
 ---
 
-## 五、演示模式架构速查
+## 五、身份隔离与故障安全（P0）
+
+以下为旧实施计划的必须保留契约，不得因样式或架构整理破坏：
+
+- **会话物理隔离**：正式身份存在 Admin-Token Cookie；演示身份仅存 sessionStorage 的 apms_demo_session 单键 JSON（mode=demo 与 demo-static- 前缀 token 原子同存）。演示不得读取、覆盖、删除正式 Cookie；内存业务数据刷新还原。
+- **四态裁决**：readDemoSessionState() 必须区分 none / demo / broken / storage-error。demo 使用假 token；broken 和 storage-error 仍然 isDemoMode()=true，保持 adapter 与下载/上传守卫，getToken() 必须返回 undefined，不能回落任何真实 Cookie。正常 none 仅在非 Trial 锁定构建可以回落正式 Cookie。
+- **双重门禁**：Trial 锁定构建的路由仅承认严格有效的 demo 会话；异常态只可去登录/阻断页。网络层的宽义 isDemoMode() 必须继续拦截 broken/storage-error 请求。不能将两个门禁混成一种判定。
+- **真实请求禁止旁路**：普通 axios 请求通过 config.adapter=demoAdapter 转为本地响应；独立 axios、原生 fetch、上传、下载等旁路都要在发请求前单独守卫，保证演示态零真实业务请求。
+- **漏配与口令**：出现 [DEMO MOCK MISS] 必须处理；strict 模式下请求返回业务码 601，lenient 可为未匹配 GET 返回空态，但写操作绝不能返回假成功。8888 是可配置的前端体验口令，绝非后端授权凭证。
+
+## 六、Mock 请求结构约定
+
+- GET 进入 adapter 前，request 拦截器可能已将 params 编到 URL 查询串并清空 config.params。统一由 mock/index.js 的 normalizeRequest 解析；handler 只用 ctx.path 匹配、ctx.query 读取筛选分页、ctx.body 读取写入内容。
+- 路由按 method + 字面路径优先，再按 :id 模板匹配；handler 返回 RuoYi 业务 body，demoAdapter 再包装 AxiosResponse。
+- 内存模拟数据统一通过 getDb() 取当前实例，新增用 nextId()，不在模块外缓存重置前的数组；不要将原计划写的菜单数量和测试用例数量作为永久合同。
+
+## 七、Trial 与正式站的退出边界
+
+- 正式站 / 和演示站 /trial/ 是分开的前端构建，Trial 固定包含演示 AI 能力。口令前置之后同标签跳转保持 sessionStorage 会话，锁定态在输口令前不能向真实后端发请求，尤其注意 loginTheme、ClickCaptcha、loginConfig 旁路。
+- **Trial 退出只能通过 trial.js 的 exitToFormal() 返回同源正式站根路径 /**。旧的 /trial/index 或只跳 /trial/login 的设计均已废弃。Banner、Navbar、401 兜底需要统一出口。
+- 退出仅清演示单键与 store，不得请求真实 /logout 或清主站 Cookie。非 Trial 的原地演示遵守其现有退出流程。独立构建细节见 [trial_demo_plan](./trial_demo_plan.md)。
+
+## 八、演示模式架构速查
 
 ```
 登录页「一键体验」→ DemoPassDialog（口令 8888）
   → enterDemo()：setDemoSession(demo token 仅存 sessionStorage) + resetDb() + 清 roles/permissions
   → request.js 拦截器末尾：isDemoMode() 时 config.adapter = demoAdapter（只此一行挂钩）
   → mock/index.js 引擎：normalizeRequest → mockDispatch → handlers → 内存 db
-  → 13 个真实业务页面零改动渲染静态样本
+  → 复用真实业务页面渲染本地样本（菜单数量随当前业务变化）
 ```
 
 关键文件：
@@ -120,12 +142,12 @@ route('get', '/apms/xxx/list', (ctx) => paginate(rows, ctx.query, [
 
 ---
 
-## 六、人工验收清单（口令 `8888`）
+## 九、人工验收清单（默认口令 8888）
 
 1. 登录页点「一键体验演示环境 →」→ 输 8888 → 进看板，KPI 与四个图表有数据
 2. 13 个菜单逐页点：花名册筛选、指标/模型/任务详情子表、测试结果选最佳、
    PHV 计算、RTP 改灯、组合分批量计算、报告生成均即时生效
-3. F5 刷新 → 所有假数据还原蓝本；底部演示条「退出演示」→ 回登录页
+3. F5 刷新 → 所有假数据还原蓝本；底部演示条「退出演示」→ Trial 中回正式站 /
 4. 下载报告/医疗附件、上传附件 → 提示演示环境不支持
 5. A 标签真实 super 登录、B 标签演示，两边互不干扰（demo token 只在 sessionStorage，绝不碰 Cookie）
-6. broken/storage-error 异常态：请求仍完全本地处理，刷新即退出，无 Cookie 回落
+6. broken/storage-error 异常态：adapter 仍拦截、无真实 Cookie 回落；检查阻断/自愈流程以及零真实请求
