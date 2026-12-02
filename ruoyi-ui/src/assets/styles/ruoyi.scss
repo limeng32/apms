@@ -202,6 +202,70 @@
   /* 表格正文字号 12-13 → 14，阅读不吃力（表格横向滚动由各页容器承担） */
   .el-table { font-size: 14px; }
   .el-table th.el-table__cell { font-size: 13px; }
+
+  /* daterange 日期范围弹层（真机两轮压缩并排双月历均失败后的结构性方案）：
+     EP 默认 646px 双月历 table-cell 并排，390px 视口每半幅仅约 170px，头部 4 个
+     箭头与「2026年 12月」标签无论怎么缩都会换行重叠。窄屏改为上下堆叠——
+     两个 content 从 table-cell 改 block 满宽，每个月历独占整行（7 列每格约 45px，
+     触摸热区充足、标签天然放得下）；面板限高内滚、footer 吸底。桌面端不受影响。 */
+  .el-picker__popper.el-popper {
+    max-width: calc(100vw - 24px);
+  }
+  .el-date-range-picker {
+    width: auto;
+    max-width: calc(100vw - 24px);
+    max-height: calc(100vh - 24px);
+    overflow-y: auto;
+  }
+  .el-date-range-picker .el-picker-panel__body {
+    min-width: 0;
+  }
+  /* 并排双月历 → 纵向堆叠，每个月历满宽 */
+  .el-date-range-picker__content {
+    display: block;
+    width: 100%;
+    padding: 10px 12px;
+  }
+  /* 原来两月历间的竖向分隔线改为横向 */
+  .el-date-range-picker__content.is-left {
+    border-right: none;
+    border-bottom: 1px solid var(--el-datepicker-inner-border-color);
+  }
+  /* 满宽后头部标签区充足，仅需保证不换行，箭头/字号回到舒适尺寸 */
+  .el-date-range-picker__header {
+    white-space: nowrap;
+  }
+  .el-date-range-picker__header-label {
+    font-size: 14px;
+  }
+  /* 矮屏（如 iPhone SE 667px 高）下确定/取消按钮保持可达 */
+  .el-date-range-picker .el-picker-panel__footer {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+  }
+  /* 范围输入框 16px 字号，与其他输入域同口径防 iOS 聚焦自动放大 */
+  .el-range-input {
+    font-size: 16px;
+  }
+
+  /* daterange 触发端统一满宽：EP 默认 350px、部分页面 scoped 固定 260px、
+     老页面 form-item 内联宽 308px，在 390px 视口都会溢出或拥挤。
+     !important 同时压过 EP 宽度变量与各页 scoped/内联宽度；8 处 daterange 全在筛选区，
+     无弹窗内用法，全局收口无误伤 */
+  .el-date-editor--daterange.el-input__wrapper,
+  .el-date-editor--timerange.el-input__wrapper {
+    width: 100% !important;
+  }
+
+  /* 老式 inline 查询表单（dict/config/日志/代码生成等 16 处框架页）：
+     EP 默认 inline-flex + margin-right:32px 横排，窄屏改纵向堆叠、每项满宽。
+     页面里 form-item 常带内联 style="width:308px"，必须 !important 才能压过 */
+  .el-form--inline .el-form-item {
+    display: flex;
+    width: 100% !important;
+    margin-right: 0;
+  }
 }
 
 /* tree border */

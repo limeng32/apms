@@ -935,6 +935,28 @@ onMounted(() => {
   .tree-sidebar-content .content-inner {
     padding: 14px;
   }
+
+  /* 创建时间 daterange：桌面横排（标签左、260px 选择器右）在 390px 视口溢出右缘，
+     窄屏改为标签置顶、选择器满宽；高度 40px、输入字号 16px 对齐 roster-kit 触摸口径 */
+  .um-date-field {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    width: 100%;
+  }
+
+  :deep(.um-date-picker) {
+    width: 100%;
+
+    .el-range-editor.el-input__wrapper {
+      height: auto;
+      min-height: 40px;
+    }
+
+    .el-range-input {
+      font-size: 16px;
+    }
+  }
 }
 
 /* 右上角列设置工具按钮收敛为描边小按钮 */

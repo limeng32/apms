@@ -942,4 +942,28 @@ getList()
     border-color: $rk-brand-500;
   }
 }
+
+/* H5（≤768px）：创建时间 daterange 与用户管理页同构——标签置顶、选择器满宽，
+   宽度 100% 由全局 ruoyi.scss 的 daterange 规则统一承担，此处只做布局纵排与触摸口径 */
+@media (max-width: 768px) {
+  .rm-date-field {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    width: 100%;
+  }
+
+  :deep(.rm-date-picker) {
+    width: 100%;
+
+    .el-range-editor.el-input__wrapper {
+      height: auto;
+      min-height: 40px;
+    }
+
+    .el-range-input {
+      font-size: 16px;
+    }
+  }
+}
 </style>
