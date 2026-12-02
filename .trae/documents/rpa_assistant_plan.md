@@ -699,7 +699,7 @@ const payload = {
   `location ^~ /prod-api/`（`rewrite ^/prod-api/(.*)$ /$1 break;`、透传 `Host/X-Real-IP/X-Forwarded-For/X-Forwarded-Proto`、`proxy_pass http://127.0.0.1:10080;`、connect 30s / read 60s / send 30s）。
 - **UAT** [apms-uat.conf](../../deploy/apms-uat.conf)：`listen 8088`，`location /prod-api/` 反代 `localhost:9080`，read 60s。
 
-做法（[ApmsAssistantController.java](../../ruoyi-admin/src/main/java/com/ruoyi/web/controller/apms/ApmsAssistantController.java)）：
+做法（[RpaAssistantController.java](../../ruoyi-ai/src/main/java/com/ruoyi/ai/plugin/rpa/web/RpaAssistantController.java)（当前代码；此处为旧设计步骤））：
 
 ```java
 // chat() 返回 SseEmitter 之前，在同一 HttpServletResponse 上设置
