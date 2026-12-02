@@ -33,7 +33,7 @@ import com.ruoyi.system.service.apms.IApmsUserPhoneService;
 /**
  * 短信验证码服务：发码（含人机校验/场景校验/频控）与一次性消费校验。
  *
- * <p>安全要点（详见 .trae/documents/sms_login_plan.md）：
+ * <p>安全要点（详见 .trae/documents/sms-auth-spec.md）：
  * <ul>
  *   <li>验证码用 {@link SecureRandom} 生成 6 位数字；</li>
  *   <li>60s 间隔用 SET NX 原子占位；手机号/IP 日计数用 Lua INCR+EXPIRE 原子完成；</li>
