@@ -3,7 +3,7 @@
 > 状态：**已实施，待人工 UAT/生产部署**（代码与本地验收 2026-11-13 完成；SQL/部署仍由人工执行）
 > 日期：2026-11-13
 > **当前有效行为**：P7 退出 Trial 后跳同域正式站 `/`；文中“失效后弹回 Trial 登录”只指不调用 `exitToFormal()` 的未授权导航/守卫，不是退出按钮的终态。
-> 关联文档：edition_split_plan.md（双产品线/双构建架构）、demo_mode_plan.md（一键体验机制）
+> 关联文档：edition_split_plan.md（双产品线/双构建架构）、[demo_mode_maintenance.md](./demo_mode_maintenance.md)（当前演示安全与 Mock 维护机制）
 >
 > 实施记录（2026-11-13，与 §7 九步对应）：
 > - 新增：`ruoyi-ui/.env.trial`、`src/utils/trial.js`（isDemoLocked 原语在 demo.js；navigateToTrial/hasTrialUrl/resolveLockedNavigation 在 trial.js）、`deploy/nginx-trial.conf.sample`、`.trae/demo-tests/trial.mjs`（24 项桩测）；

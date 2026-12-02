@@ -9,10 +9,11 @@
 | 一期范围 / 本期是否交付 | [project-boundary.md](./project-boundary.md)、[knowledge/user-requirements.md](./knowledge/user-requirements.md) | 当前一期边界优先，roadmap 不自动进入交付 |
 | 系统架构与主要实现映射 | [DESIGN.md](./DESIGN.md) + 对应源码 | DESIGN 是校准快照，代码需按目标 SHA 重新读取 |
 | 权限 / 岗位 / 数据范围 | [DESIGN.md §2.3](./DESIGN.md)、[权限回归 SKILL](./skills/apms-permission-regression/SKILL.md) | [PERMISSION_DESIGN](./PERMISSION_DESIGN.md) 为历史设计；不得用无侧栏/旧首页断言验收 |
-| Web/H5 页面及交互 | [roster-style-pages](./skills/roster-style-pages/SKILL.md)、[h5-pager-drawer-ux](./skills/h5-pager-drawer-ux/SKILL.md) | 主文件为执行规则；references 是按需读取的经验 |
+| Web/H5 页面及交互 | [roster-style-pages](./skills/roster-style-pages/SKILL.md)、[h5-pager-drawer-ux](./skills/h5-pager-drawer-ux/SKILL.md) | 列表交互长期规则已并入 Skill；references 按需读取 |
 | 构建、发版、SQL | [deploy-shell-scripts](./skills/deploy-shell-scripts/SKILL.md)、[edition_split_plan](./documents/edition_split_plan.md)、`deploy/` | SQL 迁移只认 `patches/*.sql`；是否执行看环境记录 |
-| 演示环境、Trial | [demo_mode_maintenance](./documents/demo_mode_maintenance.md)、[trial_demo_plan](./documents/trial_demo_plan.md) | Trial 退出跳正式站 `/`；旧章节是历史 |
+| 演示环境、Trial | [demo_mode_maintenance](./documents/demo_mode_maintenance.md)、[trial_demo_plan](./documents/trial_demo_plan.md) | 演示维护指南承载安全规则；Trial 退出统一跳正式站 `/` |
 | AI/RPA | [rpa_assistant_plan](./documents/rpa_assistant_plan.md)、[edition_split_plan](./documents/edition_split_plan.md) | M1 已迁入 `ruoyi-ai`，路由 `/apms/ai/rpa/*`，M2+ 不是一期已实现功能 |
+| 短信认证和登录手机号 | [sms-auth-spec](./documents/sms-auth-spec.md) + 当前控制器 | 使用现行源码核准规则，勿复用旧“号码全局唯一/同号每天10次”口径 |
 | 领域算法 | [knowledge/](./knowledge/) 具体卡片 + 对应代码 | `scope=current` / `phase=phase-1` 与 roadmap 区分 |
 
 ## 顶层设计文件状态
@@ -37,13 +38,10 @@
 | [edition_split_plan](./documents/edition_split_plan.md) | **implemented（主要链路）**：Standard/AI 双构建；部署实测另行验收 |
 | [trial_demo_plan](./documents/trial_demo_plan.md) | **已实现代码、待按文档执行目标环境验收**：退出到正式站 `/` |
 | [designer_undo_import_plan](./documents/designer_undo_import_plan.md) | **approved? 否：待批**；不能据此认定 Undo/Redo 已实现 |
-| [demo_mode_plan](./documents/demo_mode_plan.md) | **历史实施计划**；维护按下行文档 |
-| [demo_mode_maintenance](./documents/demo_mode_maintenance.md) | **操作规范**：真实接口变化时同步 Mock 适配 |
-| [apms_ux_consistency_plan](./documents/apms_ux_consistency_plan.md) | **实施计划，需按目标分支重新核验完成度** |
+| [demo_mode_maintenance](./documents/demo_mode_maintenance.md) | **current guide**：Mock、会话四态与零真实请求、Trial 退出等现行约束；旧演示实施计划已移除 |
 | [index_growth_plan](./documents/index_growth_plan.md) | **实施计划，需按目标分支重新核验完成度** |
 | [multi_entry_plan](./documents/multi_entry_plan.md) | **实施计划/入口决策记录**：业务站与展示站 |
-| [sms_login_plan](./documents/sms_login_plan.md) | **历史起始方案，后续同号多账号规则已有修订** |
-| [sms_login_hardening_plan](./documents/sms_login_hardening_plan.md) | **后续增强方案**；与短信登录起始方案区分 |
+| [sms-auth-spec](./documents/sms-auth-spec.md) | **current spec**：短信与密码登录、同号多账号、三手机号管理和授权；已取代两份旧短信实施计划 |
 
 ## 记录、规范与实际部署
 

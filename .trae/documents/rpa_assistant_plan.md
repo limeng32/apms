@@ -3,7 +3,7 @@
 > 状态：**M1 已实现**（2026-10-31）；**已迁入 ruoyi-ai 的 rpa 插件**（见 [edition_split_plan.md](edition_split_plan.md)）
 > 范围：M1 伪 RPA（不接 Agent）
 > 更新时间：2026-10-31
-> 关联文档：[edition_split_plan.md](edition_split_plan.md)、[DESIGN.md](../DESIGN.md)、[demo_mode_plan.md](./demo_mode_plan.md)、[demo_mode_maintenance.md](./demo_mode_maintenance.md)、[PERMISSION_DESIGN.md](../PERMISSION_DESIGN.md)
+> 关联文档：[edition_split_plan.md](edition_split_plan.md)、[DESIGN.md](../DESIGN.md)、[demo_mode_maintenance.md](./demo_mode_maintenance.md)、[PERMISSION_DESIGN.md](../PERMISSION_DESIGN.md)
 
 > **阅读裁决（2026-12-02）**：本文件保留 M1 实施时的旧类名和旧路径，仅供追溯；下文出现的 `/apms/assistant/*`、`ApmsAssistantController`、`src/assistant/` 等旧标识不得直接用于新开发、调试或测试。当前代码入口为 `ruoyi-ai/src/main/java/com/ruoyi/ai/plugin/rpa/web/RpaAssistantController.java` 和 `ruoyi-ui/src/ai/plugins/rpa/`，SSE 端点 `/apms/ai/rpa/chat`，能力端点 `/apms/ai/rpa/capabilities`。M2–M4 为后续阶段，不得标记已上线。
 >
