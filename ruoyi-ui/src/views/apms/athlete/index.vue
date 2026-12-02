@@ -1500,6 +1500,21 @@ $rp-empty-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg
   .rp-row:hover { background: #fff; }
   .rp-row.is-zebra:hover { background: #fafbfd; }
   /* 首列主内容的手型 + 按压反馈由 roster-kit.scss 768 断点 .col-user 统一承担 */
+
+  /* 赛季晋升条：桌面横排（label + 180px picker + hint），窄屏长 hint 会把 picker 压到
+     min-content 只剩日历图标（真机事故），且触发框过窄导致日期弹层定位锚点失效被裁。
+     改纵排：label 置顶、picker 满宽（!important 压过内联 width:180px）、hint 独占下一行 */
+  .rp-promotion-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .rp-promotion-bar :deep(.el-date-editor) {
+    width: 100% !important;
+  }
+  .rp-promotion-hint {
+    white-space: normal;
+  }
 }
 
 /* 赛季晋升弹窗 */

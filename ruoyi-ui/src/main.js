@@ -29,6 +29,10 @@ import './permission' // permission control
 import { setupPortalPwa } from '@/utils/pwa'
 setupPortalPwa()
 
+// H5（≤768px）日期选择器点击不唤起系统软键盘：readonly 仅在触摸视口生效，日历面板照常展开
+import { setupMobilePickerReadonly } from '@/utils/mobilePickerReadonly'
+setupMobilePickerReadonly()
+
 import { useDict } from '@/utils/dict'
 import { getConfigKey } from "@/api/system/config"
 import { parseTime, resetForm, addDateRange, handleTree, selectDictLabel, selectDictLabels, cookieName } from '@/utils/ruoyi'

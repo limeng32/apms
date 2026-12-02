@@ -244,6 +244,12 @@
     bottom: 0;
     z-index: 1;
   }
+  /* 单日期面板（EP 固定 322px）：正常触发锚点下 390px 视口可容纳，但触发框被 flex
+     压缩成图标宽度时 floating-ui 定位锚点失效，面板右缘溢出视口被裁（赛季晋升真机
+     事故）。max-width 兜底确保任何定位情况下都不超出安全宽；单月历无需堆叠 */
+  .el-date-picker {
+    max-width: calc(100vw - 24px);
+  }
   /* 范围输入框 16px 字号，与其他输入域同口径防 iOS 聚焦自动放大 */
   .el-range-input {
     font-size: 16px;
