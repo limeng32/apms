@@ -102,8 +102,48 @@
 5. 任务结束时在同一个提交/PR 中更新受影响的权威文件、历史提示和 INDEX（仅在导航或状态确实变化时）；不在多个文件复制同一套完整业务规则。
 6. 执行型 SKILL 中的失败预期必须先以当前菜单、路由、代码和角色数据为证据校准。静态检查不能记为真机/生产 PASS。
 
-## 7. 文档 PR 的最小验收清单
+## 7. Markdown 文件命名规范（新增文档必须遵守）
 
+### 7.1 基本语法
+
+- **普通 Markdown**：文件名只使用小写 ASCII 英文字母、数字和连字符 `-`；单词以连字符分隔，扩展名固定 `.md`。例：`athlete-profile.md`。
+- 不使用下划线、空格、中文文件名、驼峰、混合大小写；不把日期、版本、`draft/approved/implemented` 等**会变化的状态**写进文件名。需要版本记录时使用文档头部和 Git 历史。
+- 文件名应表达**稳定主题和文档类型**；业务模块/领域应优先由所在目录表示。避免无信息量的 `new/final/latest/v2` 或重复的 `apms-` 前缀。
+- 不得出现无实际需要的连续连字符、开头/结尾连字符或只有数字的主题。原有业务约定缩写如 `rtp`、`phv`、`rpa`、`h5`、`sms` 保持小写。
+
+### 7.2 按目录命名
+
+| 目录/用途 | 新文件约定 | 示例 |
+|---|---|---|
+| 根级固定入口 | **仅** `CUSTOM.md`、`INDEX.md`、`META.md`、`DESIGN.md`；既有 `project-boundary.md` 保留 | `META.md` |
+| `documents/` 实施计划 | `<topic>-plan.md` | `batch-import-plan.md` |
+| `documents/` 专项设计 | `<topic>-design.md` / `<topic>-spec.md` | `dashboard-layout-design.md` |
+| `documents/` 维护与操作 | `<topic>-guide.md` | `demo-mode-guide.md` |
+| `documents/` 决策与历史 | `<topic>-decision.md` / `<topic>-record.md` | `permission-model-decision.md` |
+| `knowledge/**/` 知识卡 | `<topic>.md`（分类由目录区分） | `product/athlete-profile.md` |
+| `skills/<skill-name>/` | 固定入口 **`SKILL.md`**，Skill 目录使用连字符 | `h5-pager-drawer-ux/SKILL.md` |
+| `skills/<skill-name>/references/` | `<topic>.md`，连字符分词 | `dialog-swipe-notes.md` |
+
+根级 `PERMISSION_DESIGN.md`、`LOGIN_PAGE_DESIGN.md`、`DASHBOARD_DESIGN.md` 是历史设计的**兼容例外**，不代表允许继续新增大写命名文件。外部/演示应用 `demoapp/` 由其自身工程规则管理，不纳入本规范的文件名检查。
+
+**类型应依实际职责选择**：`-plan` 是待执行工作计划，`-design` 是设计方案，`-spec` 是稳定规范，`-guide` 是操作步骤，`-decision` 是决策记录，`-record` 是历史或实施事实。不必为语义接近的旧文件重复新建新名字。
+
+### 7.3 现有文件的兼容与迁移
+
+当前 `documents/` 已有 13 份 `snake_case` 历史文件。**保留原名并登记兼容名单**；不为了风格一致一次性更名，因为旧路径可能出现在当前方案、执行型 SKILL、脚本和代码注释里。
+
+有充分理由迁移（如旧文件已变成当前长期规范、主题重组）时，在**同一个 PR**：
+
+1. 用仓库搜索找全原路径和相对链接，先确认是否被程序、测试或外部文档引用。
+2. 使用 Git 重命名，批量修正仓内引用和 [INDEX.md](./INDEX.md)；必要时保留兼容入口，但不得留下两个相互冲突的权威正文。
+3. 对照变更清单检查所有 Markdown 相对链接和代码内引用；历史外部引用若不可控，明确记录兼容处理。
+4. 删除文件名检查器中该文件的兼容豁免，避免它重新出现。
+
+执行检查：`node .trae/scripts/check-md-names.mjs`。该脚本只对 `.trae/` 的 Markdown 名称做静态校验，**不会**自动重命名或改变文档内容。新建文件应通过检查；已登记的旧名字显示为兼容项而不阻塞。
+
+## 8. 文档 PR 的最小验收清单
+
+- [ ] 新增/迁移的 Markdown 文件名满足 §7 规则；执行 `node .trae/scripts/check-md-names.mjs`，旧名只能使用显式兼容名单。
 - [ ] 所有新链接使用**仓库相对路径**，且目标文件存在；不写开发机 `file://` 绝对路径。
 - [ ] 不含真实密码、访问令牌、私钥等凭据；示例使用占位符或受控环境变量。
 - [ ] 新增/调整方案表明适用范围、两个状态及必要的取代关系；未实现、未测试、未部署的内容不冒称完成。
