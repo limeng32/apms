@@ -1,9 +1,10 @@
 # 登录页完全可配置化 + 可视化设计器 · 设计方案
 
-> 状态：**方案已评审，待实施（从 M1 开始）**
+> 状态：**历史实施基线（原“待实施”标记已过期；后续实现及变更以当前代码和专门计划为准）**
 > 日期：2026-09-20
 > 范围：APMS 登录页（`ruoyi-ui/src/views/login.vue`）
 > 技术栈：RuoYi-Vue 3.9.2 脚手架 / Spring Boot 4.x / MyBatis（XML + PageHelper）/ Vue3 + Vite + Element Plus + Pinia + SCSS
+> **阅读提示**：本文记录登录页配置化的起始设计，不应根据原始“待实施”文字重复开发。当前双入口见 [multi_entry_plan](./documents/multi_entry_plan.md)，设计器撤销/重做与跨站导入强校验仍是 [单独待批方案](./documents/designer_undo_import_plan.md)，不应混为已完成。
 >
 > **已确认的关键决策**
 > 1. 存储：**新建独立配置表 `apms_login_config`**（单例配置，不复用 sys_config）
