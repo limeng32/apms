@@ -61,7 +61,7 @@ function walk(dir) {
     if (dir === root && entry.name === 'demoapp') continue
     const abs = join(dir, entry.name)
     if (entry.isDirectory()) walk(abs)
-    else if (entry.isFile() && entry.name.endsWith('.md')) {
+    else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
       const file = relative(root, abs).split('\\').join('/')
       checked++
       if (!allowed(file)) violations.push(file)
@@ -71,8 +71,8 @@ function walk(dir) {
 
 walk(root)
 console.log(`Markdown naming: ${checked} files checked, ${acceptedLegacy.length} historical exceptions, ${violations.length} violations`)
-if (acceptedLegacy.length) console.log('Historical exceptions (non-blocking):\\n' + acceptedLegacy.map(v => '  ' + v).join('\\n'))
+if (acceptedLegacy.length) console.log('Historical exceptions (non-blocking):\n' + acceptedLegacy.map(v => '  ' + v).join('\n'))
 if (violations.length) {
-  console.error('Invalid Markdown filenames:\\n' + violations.map(v => '  ' + v).join('\\n'))
+  console.error('Invalid Markdown filenames:\n' + violations.map(v => '  ' + v).join('\n'))
   process.exitCode = 1
 }
