@@ -32,14 +32,14 @@
 
 ## 3. 现状调研（关键文件与事实）
 
-- 设计器页：[index.vue](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/views/system/loginConfig/index.vue)
+- 设计器页：[index.vue](../../ruoyi-ui/src/views/system/loginConfig/index.vue)
   - `localConfig`（ref，`mergeWithDefaults` 后的完整配置）是唯一编辑对象；`entry`（portal/showcase）为当前站点；`activeTab` 为内容页签。
   - 内容页签（4 个）：`content` 文案、`appearance` 外观、`layout` 浏览器端布局、`mobileLayout` 移动端布局。
-  - 写入路径：文案/外观大量 `v-model`；布局经 [LoginLayoutFields.vue](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/views/login/LoginLayoutFields.vue) 上抛 `patch`/`logo-*` 事件，父组件写 `editRoots`；Logo 拖拽走 `onLogoOffset`（pointermove 高频）；色板 `applyPalette`；上传 `onLogoUploaded/onBgUploaded/onFaviconUploaded`；以及 `copyFromPortal`、`resetDefault`、导入、保存。
+  - 写入路径：文案/外观大量 `v-model`；布局经 [LoginLayoutFields.vue](../../ruoyi-ui/src/views/login/LoginLayoutFields.vue) 上抛 `patch`/`logo-*` 事件，父组件写 `editRoots`；Logo 拖拽走 `onLogoOffset`（pointermove 高频）；色板 `applyPalette`；上传 `onLogoUploaded/onBgUploaded/onFaviconUploaded`；以及 `copyFromPortal`、`resetDefault`、导入、保存。
   - 现有导入/导出：已改为两个下拉（`onImportCommand/onExportCommand`），导出经 GET 后端 + `mergeWithDefaults` 产出完整结构并带 `meta = { source, entry, exportedAt }`；导入读取 `meta.entry` 做跨站警告（本期改为严格拒绝），提交前删除 `meta`。
   - 脏状态：`dirty = JSON.stringify(localConfig) !== savedSnapshot.value`（`savedSnapshot` 已为 ref）；保存按钮、`switchEntry`、`onBeforeRouteLeave`、`beforeunload` 都消费它。
-- 后端保存：[ApmsLoginConfigManageController.java](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/ApmsLoginConfigManageController.java) `PUT /system/login/config?entry=` → [ApmsLoginConfigServiceImpl.saveConfig](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-system/src/main/java/com/ruoyi/system/service/apms/impl/ApmsLoginConfigServiceImpl.java)，目前 `validate(config)` 白名单校验后**整份原样存储**，不读 `meta`。
-- 前端 API：[loginConfig.js](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/api/loginConfig.js) `updateLoginConfig(data, entry)`。
+- 后端保存：[ApmsLoginConfigManageController.java](../../ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/ApmsLoginConfigManageController.java) `PUT /system/login/config?entry=` → [ApmsLoginConfigServiceImpl.saveConfig](../../ruoyi-system/src/main/java/com/ruoyi/system/service/apms/impl/ApmsLoginConfigServiceImpl.java)，目前 `validate(config)` 白名单校验后**整份原样存储**，不读 `meta`。
+- 前端 API：[loginConfig.js](../../ruoyi-ui/src/api/loginConfig.js) `updateLoginConfig(data, entry)`。
 - 依赖：项目已含 `@vueuse/core`，但本期**不使用** `useManualRefHistory`（理由见 §5）。
 
 ## 4. 页签字段归属（分区表）
@@ -223,14 +223,14 @@ switchEntry(target):
 
 ### 6.3 部署脚本关系澄清
 
-[deploy-uat.sh](file:///Users/limeng/Documents/trae_projects/apms/deploy/deploy-uat.sh)/[deploy.sh](file:///Users/limeng/Documents/trae_projects/apms/deploy/deploy.sh) 的「登录页配置备份/恢复」直接读写数据库行（`config_json`，无 meta），**不经过 HTTP 导入接口**，因此严格来源校验不影响部署恢复链路。
+[deploy-uat.sh](../../deploy/deploy-uat.sh)/[deploy.sh](../../deploy/deploy.sh) 的「登录页配置备份/恢复」直接读写数据库行（`config_json`，无 meta），**不经过 HTTP 导入接口**，因此严格来源校验不影响部署恢复链路。
 
 ## 7. 改动清单
 
 前端：
 
 1. **新增** `ruoyi-ui/src/views/system/loginConfig/useConfigHistory.js`：分区历史纯逻辑（`pickScope/applyScope`、4 scope 的 nodes/index/pending、**4 个独立 scope 快照 watcher**、`schedulePush/flushPending/clearAllTimers`、undo/redo、`seed`、`rebase`、`beginImportSession(before,after)`、`resetAll`、restoring 屏蔽）。
-2. [index.vue](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/views/system/loginConfig/index.vue)：
+2. [index.vue](../../ruoyi-ui/src/views/system/loginConfig/index.vue)：
    - 接入 history（4 watcher + activeTab + 快捷键 + 两个按钮，undo/redo 前 flushPending，canUndo 含 pending）；
    - **`save()` 绑定请求快照**（§6.1d）：成功只 `savedSnapshot=请求快照` + `rebase`，在途新增 B 保持 dirty=true；失败不变；
    - 导入在途 busy 锁定（§6.1c）；
@@ -242,7 +242,7 @@ switchEntry(target):
 
 后端：
 
-4. [ApmsLoginConfigServiceImpl.java](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-system/src/main/java/com/ruoyi/system/service/apms/impl/ApmsLoginConfigServiceImpl.java)：保存前 meta 来源校验 + 剥离 meta。
+4. [ApmsLoginConfigServiceImpl.java](../../ruoyi-system/src/main/java/com/ruoyi/system/service/apms/impl/ApmsLoginConfigServiceImpl.java)：保存前 meta 来源校验 + 剥离 meta。
 5. （可选，不建议新增）错误码沿用通用 ServiceException → 400，不新增枚举。
 
 不改：数据库表/SQL、公开 GET 接口、nginx、部署脚本、JSON 配置字段结构。

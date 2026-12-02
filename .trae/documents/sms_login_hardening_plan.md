@@ -12,11 +12,11 @@
 
 ## Repository Research（现状）
 
-- 登录页 [login.vue](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/views/login.vue)：tab 由后端 `smsEnabled` 控制，有账号/短信两个表单；主 Logo 在 LoginRenderer 内。
-- 密码登录 [SysLoginService.login()](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-framework/src/main/java/com/ruoyi/framework/web/service/SysLoginService.java#L77)；IP 黑名单 `checkLoginIp` 已有；无「按账号关密码登录」逻辑。
-- 开关范式：[SysConfigServiceImpl.selectSmsLoginEnabled()](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-system/src/main/java/com/ruoyi/system/service/impl/SysConfigServiceImpl.java)（fail-closed、缺省 false）。
-- 新建用户 [SysUserController.add()](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysUserController.java#L133) → `insertUser`（必传 password，BCrypt 加密）；用户表单在 system/user/index.vue，密码必填规则 + phonenumber 仅校验格式。
-- 手机号绑定表 `apms_user_phone`；现有接口在 [UserPhoneController](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/UserPhoneController.java)：本人 bind（要码）/unbind；管理员仅 **list + 强制 unbind**，**没有管理员代绑接口**。
+- 登录页 [login.vue](../../ruoyi-ui/src/views/login.vue)：tab 由后端 `smsEnabled` 控制，有账号/短信两个表单；主 Logo 在 LoginRenderer 内。
+- 密码登录 [SysLoginService.login()](../../ruoyi-framework/src/main/java/com/ruoyi/framework/web/service/SysLoginService.java#L77)；IP 黑名单 `checkLoginIp` 已有；无「按账号关密码登录」逻辑。
+- 开关范式：[SysConfigServiceImpl.selectSmsLoginEnabled()](../../ruoyi-system/src/main/java/com/ruoyi/system/service/impl/SysConfigServiceImpl.java)（fail-closed、缺省 false）。
+- 新建用户 [SysUserController.add()](../../ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysUserController.java#L133) → `insertUser`（必传 password，BCrypt 加密）；用户表单在 system/user/index.vue，密码必填规则 + phonenumber 仅校验格式。
+- 手机号绑定表 `apms_user_phone`；现有接口在 [UserPhoneController](../../ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/UserPhoneController.java)：本人 bind（要码）/unbind；管理员仅 **list + 强制 unbind**，**没有管理员代绑接口**。
 - 校验能力：`ManagedBoundary.assertUserManageable`、`userService.checkUserDataScope`、`DelegationConstants.isPortalRole(roleKey)`、`SecurityUtils.isAdmin(userId)`。
 - 短信验证码服务 `SmsCodeService.verifyForBind(phone, code)`（消费 bind 码）；行锁绑定 `ApmsUserPhoneServiceImpl.bindPhone(userId, phone, operator)`（账号内 ≤3、uk(user_id,phone)）。
 - 角色：admin=userId1/role1（isAdmin 全放行）；super=userId100/role200/role_key=super（data_scope=1，非 isAdmin，靠实际授权）。

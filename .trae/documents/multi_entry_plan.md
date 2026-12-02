@@ -19,15 +19,15 @@
 
 ## Repository Research（现状结论）
 
-- 登录页结构：[login.vue](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/views/login.vue) 仅做业务逻辑，UI 全部在 [LoginRenderer.vue](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/views/login/LoginRenderer.vue)，三种布局模板：`split`（默认左右双栏）、`centered`（移动端默认）、`fullscreen`。
+- 登录页结构：[login.vue](../../ruoyi-ui/src/views/login.vue) 仅做业务逻辑，UI 全部在 [LoginRenderer.vue](../../ruoyi-ui/src/views/login/LoginRenderer.vue)，三种布局模板：`split`（默认左右双栏）、`centered`（移动端默认）、`fullscreen`。
   - split 右侧 `<main class="login-form-side">`（L228-253）内含**客户方 logo**（`.rs-logo-head`→LoginLogoSlot）+ 登录卡片 slot + **右下版权** `.lf-copyright`（`cfg.footer.copyright`，可含 ICP 链接）。
   - 左侧 `<aside class="login-brand">`（L149-225）：版权方 logo + 品牌名 + Hero + **左下版权** `.lb-foot`（`cfg.footer.brandText`，可含 ICP 链接）。
   - centered/fullscreen 模板：客户方 logo 在 `.lc-logo-corner`，登录卡片在 `.lc-card`，版权在 `.lc-copyright`。
 - 布局 CSS：`.login-split { display:grid; grid-template-columns: var(--login-split) }`（L442-445）；移动端品牌区由 `.brand-hidden-mobile .login-brand { display:none }` 控制（L770/787）。
-- 配置数据：公开接口 `GET /system/login/config`（免鉴权，登录页未登录即可拉取），经 [loginTheme store](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/store/modules/loginTheme.js) 的 `loadConfig()` 与默认值合并。展示页可直接复用。
-- 路由守卫 [permission.js](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/permission.js)：无 token 且不在白名单（`/login`、`/register`）→ 重定向 `/login?redirect=...`。
+- 配置数据：公开接口 `GET /system/login/config`（免鉴权，登录页未登录即可拉取），经 [loginTheme store](../../ruoyi-ui/src/store/modules/loginTheme.js) 的 `loadConfig()` 与默认值合并。展示页可直接复用。
+- 路由守卫 [permission.js](../../ruoyi-ui/src/permission.js)：无 token 且不在白名单（`/login`、`/register`）→ 重定向 `/login?redirect=...`。
 - Cookie 按 host 隔离（host-only，不跨子域/裸域共享）：`www.apms.top`、`apms.top` 与 `aoti.apms.top` 天然各有独立 Cookie 罐，展示域永远不会有 aoti 的 token，方案无需处理鉴权态。
-- 部署链：[build.sh](file:///Users/limeng/Documents/trae_projects/apms/deploy/build.sh#L155) 上传 [apms-nginx.conf](file:///Users/limeng/Documents/trae_projects/apms/deploy/apms-nginx.conf)，远端 [deploy.sh](file:///Users/limeng/Documents/trae_projects/apms/deploy/deploy.sh#L640-L642) 复制到 `/etc/nginx/conf.d/apms.conf` 并 `nginx -t && reload`。当前配置 `server_name _;`（通配默认站），root 同一 dist，`/prod-api/` 反代后端。www 页需要该反代（拉公开配置、取 /profile/ 上传图）。
+- 部署链：[build.sh](../../deploy/build.sh#L155) 上传 [apms-nginx.conf](../../deploy/apms-nginx.conf)，远端 [deploy.sh](../../deploy/deploy.sh#L640-L642) 复制到 `/etc/nginx/conf.d/apms.conf` 并 `nginx -t && reload`。当前配置 `server_name _;`（通配默认站），root 同一 dist，`/prod-api/` 反代后端。www 页需要该反代（拉公开配置、取 /profile/ 上传图）。
 - favicon/页签标题由 `applyLoginHead()` 按配置动态处理，展示页同样调用即可保持一致。
 
 ## 方案总览
@@ -45,7 +45,7 @@
    - 结构仿 login.vue：`<LoginRenderer :config="loginThemeStore.config" showcase>`，不传 `form`/`roles` slot。
    - onMounted：`loadConfig()` 后 `applyLoginHead({favicon,title})`；onBeforeUnmount：`restoreLoginHead()`（与登录页完全一致的页签处理）。
    - 纯展示组件，无登录逻辑、无 dev 角色卡。
-3. [LoginRenderer.vue](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/views/login/LoginRenderer.vue)
+3. [LoginRenderer.vue](../../ruoyi-ui/src/views/login/LoginRenderer.vue)
    - props 新增 `showcase: { type: Boolean, default: false }`；根节点 class 增加 `showcase-on`。
    - **split 模板**：`<main class="login-form-side">` 整体 `v-if="!showcase"`（一次切除右侧登录区+客户 logo+右下版权）；`.lb-foot` 在 showcase 时于 brandText 下**追加渲染 `cfg.footer.copyright`**（FooterRichText），保证两份版权/ICP 都不丢。
    - **centered/fullscreen 模板**（移动端默认走 centered）：`.lc-logo-corner`（客户 logo）与 `.lc-card`（登录卡片）在 showcase 时不渲染；保留 `.lc-brand` 与 `.lc-copyright`。
@@ -53,17 +53,17 @@
      - `.showcase-on.login-split { grid-template-columns: 1fr }`，品牌区满宽、内容仍受现有 max-width/留白约束；
      - `.showcase-on.brand-hidden-mobile .login-brand { display:flex }`（展示页移动端也必须显示品牌区，覆盖登录页"移动端隐藏品牌区"策略）；
      - 双版权堆叠间距 class（如 `.lb-copyright-extra`）。
-4. [router/index.js](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/router/index.js)
+4. [router/index.js](../../ruoyi-ui/src/router/index.js)
    - 两条隐藏公开路由：`{ path: '/', meta: { showcaseRoot: true } }` 与 `{ path: '/showcase', meta: { showcaseRoot: true } }`，组件均为 `views/showcase/index.vue`。
    - 原 `{ path: '', redirect: '/index', children: [{ path: '/index', ... }] }` 改造为 `{ path: '/index', component: Layout, children: [{ path: '', name: 'Index', ... }] }`（业务首页顶级化，URL/面包屑/affix 不变）。
    - 注意：不能用 `alias:'/'`——vue-router 4 中真实 path 记录恒优先于 alias（已用 4.6.4 实测），`/` 仍会落在 redirect 记录。
-5. [permission.js](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/permission.js)
+5. [permission.js](../../ruoyi-ui/src/permission.js)
    - 守卫最前面：`isShowcaseHost()` 为真时，`/` 与 `/showcase` 放行（均渲染落地页），其余所有目标（含 /login、/index、404 兜底前）一律 `replace('/')`，不做 token 判断、不加载用户路由。
    - 非展示域访问 `/`（以 `to.meta.showcaseRoot` 辨认）→ `replace('/index')`，等价原根记录 `redirect:'/index'`；业务代码中所有 `push('/')`（登录成功、401、TagsView 兜底）经此统一改投，最终 URL 与现状一致。`/showcase` 仍在白名单（非展示域可直接访问，无入口链接、无副作用）。
    - aoti 域/IP 直连/localhost：现有行为完全不变。
-6. [apms-nginx.conf](file:///Users/limeng/Documents/trae_projects/apms/deploy/apms-nginx.conf)
+6. [apms-nginx.conf](../../deploy/apms-nginx.conf)
    - `server_name _;` 改为 `server_name aoti.apms.top www.apms.top apms.top _;`（同一 server 块、同一 root、同一 `/prod-api/` 反代；模式差异全部前端判定）。
-   - UAT 的 [apms-uat.conf](file:///Users/limeng/Documents/trae_projects/apms/deploy/apms-uat.conf) 不动。
+   - UAT 的 [apms-uat.conf](../../deploy/apms-uat.conf) 不动。
 7. （可选）`.env.production` 增加注释说明 `VITE_SHOWCASE_HOSTS` 可覆盖项；默认值硬编码 `www.apms.top,apms.top` 即可，**不新增 env 文件**。
 
 ## Implementation Steps（依赖顺序）

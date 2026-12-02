@@ -5,6 +5,8 @@
 > 更新时间：2026-10-31
 > 关联文档：[edition_split_plan.md](edition_split_plan.md)、[DESIGN.md](../DESIGN.md)、[demo_mode_plan.md](./demo_mode_plan.md)、[demo_mode_maintenance.md](./demo_mode_maintenance.md)、[PERMISSION_DESIGN.md](../PERMISSION_DESIGN.md)
 
+> **阅读裁决（2026-12-02）**：本文件保留 M1 实施时的旧类名和旧路径，仅供追溯；下文出现的 `/apms/assistant/*`、`ApmsAssistantController`、`src/assistant/` 等旧标识不得直接用于新开发、调试或测试。当前代码入口为 `ruoyi-ai/src/main/java/com/ruoyi/ai/plugin/rpa/web/RpaAssistantController.java` 和 `ruoyi-ui/src/ai/plugins/rpa/`，SSE 端点 `/apms/ai/rpa/chat`，能力端点 `/apms/ai/rpa/capabilities`。M2–M4 为后续阶段，不得标记已上线。
+>
 > **架构变更说明（2026-10-31 晚）**：本功能后端代码已迁入新模块 **ruoyi-ai** 的 `com.ruoyi.ai.plugin.rpa` 包，前端迁入 `ruoyi-ui/src/ai/plugins/rpa/`；端点由 `/apms/assistant/*` 改为 **`/apms/ai/rpa/*`**；受部署级 `app.edition=ai` 与热开关 `sys.ai.rpa.enabled` 双重门控。本文档其余内容（意图表、SSE 协议、限流、审计、前端打字机/锚点等）描述的行为均保持不变。
 
 ---
@@ -43,12 +45,12 @@
 
 | 级别 | 原方案问题 | 修订 |
 |---|---|---|
-| P0 | 计划使用 `LimitType.USER`，但 [LimitType.java](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-common/src/main/java/com/ruoyi/common/enums/LimitType.java) 只有 `DEFAULT` / `IP`，照写编译失败；`DEFAULT` 为全局额度 | 不扩展枚举；改为 Redis `assistant:user:{userId}` 按用户限流（§4.4） |
+| P0 | 计划使用 `LimitType.USER`，但 [LimitType.java](../../ruoyi-common/src/main/java/com/ruoyi/common/enums/LimitType.java) 只有 `DEFAULT` / `IP`，照写编译失败；`DEFAULT` 为全局额度 | 不扩展枚举；改为 Redis `assistant:user:{userId}` 按用户限流（§4.4） |
 | P1 | `selectMenuTreeByUserId()` 返回层级菜单，子菜单 path 可能是相对路径，不能直接和 `/testings/dispatch` 比较 | 统一走 `ISysMenuService.buildMenus()`（与 `getRouters` 同源）还原 `RouterVo` 完整路径后再匹配（§4.4） |
 | P1 | 自建 SSE 线程池默认拿不到 `SecurityContext`，异步线程调用 `SecurityUtils` 会失败 | 请求线程捕获 `LoginUser` → 不可变 `AssistantPrincipal` 快照，异步只读快照（§4.4） |
 | 环境 | 端口写死 8080 会导致 UAT/生产 502 | 明确 dev `8080/8081`、uat `9080/9081`、prod `10080/10081`（§8.1） |
 | P1 | §8.2 原示例重写整段 `/prod-api/`，忽略仓库已有的 rewrite、请求头透传与超时配置 | 改为在 `apms-nginx.conf` / `apms-uat.conf` 原 `location ^~ /prod-api/` 前新增精确 `location = /prod-api/apms/assistant/chat`，只对该接口关缓冲（§8.2） |
-| P0 | `fetch` 绕过 [request.js](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/utils/request.js) 的 baseURL、Bearer 注入与 Demo Adapter；若 `/capabilities` 直接 fetch，演示模式会发出真实请求 | `assistantClient` 统一处理两个接口：base 拼接、`getToken()`、`isDemoMode()` 前置分流（chat 与 capabilities 都分流）、HTTP/JSON 错误映射（§5.6） |
+| P0 | `fetch` 绕过 [request.js](../../ruoyi-ui/src/utils/request.js) 的 baseURL、Bearer 注入与 Demo Adapter；若 `/capabilities` 直接 fetch，演示模式会发出真实请求 | `assistantClient` 统一处理两个接口：base 拼接、`getToken()`、`isDemoMode()` 前置分流（chat 与 capabilities 都分流）、HTTP/JSON 错误映射（§5.6） |
 | P1 | §4.3 让后端按 15–25ms/段发送，用线程等待制造逐字效果 | 后端不 sleep：M1 一次或按自然结构发完 `delta` 后立即 `done`；逐字效果由前端打字机负责（§4.3 / §5.3） |
 | P1 | navigate 与 highlight 是两个独立动作，未定义页面未渲染、数据加载中、按钮被权限隐藏时的行为；`router.resolve` 可能只命中 404 兜底 | `navigate` 可携带 `highlightKey`/`requiresPerm`，执行器按顺序等待锚点（5s 超时、失败静默）；路由校验必须排除 `/:pathMatch(.*)*` 且命中 allowedPaths（§3.3 / §5.5） |
 | P1 | 会话未按账号/Demo 模式隔离；`question varchar(1000)` 无前置长度校验；审计终态可能重复或遗漏 | sessionStorage 增加 owner 校验与清除触发点；DTO 前置校验；CAS 终态 + `message_id` 唯一索引（§4.6 / §5.8） |
@@ -250,7 +252,7 @@ patches/
 
 **按 userId 限流（不扩展 LimitType）**
 
-当前 `LimitType` 只有 `DEFAULT` 和 `IP`，直接写 `@RateLimiter(limitType=USER)` 会编译失败，且 `DEFAULT` 是全局额度，不能用于多用户系统。M1 新增编程式 `AssistantRateLimiter`，复用项目已有的 Redis Lua 限流脚本（与 [IpRateLimiter.java](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-framework/src/main/java/com/ruoyi/framework/aspectj/IpRateLimiter.java) 同源）：
+当前 `LimitType` 只有 `DEFAULT` 和 `IP`，直接写 `@RateLimiter(limitType=USER)` 会编译失败，且 `DEFAULT` 是全局额度，不能用于多用户系统。M1 新增编程式 `AssistantRateLimiter`，复用项目已有的 Redis Lua 限流脚本（与 [IpRateLimiter.java](../../ruoyi-framework/src/main/java/com/ruoyi/framework/aspectj/IpRateLimiter.java) 同源）：
 
 ```java
 // 请求线程内，建立 SSE 之前
@@ -387,7 +389,7 @@ ruoyi-ui/src/utils/
 
 ### 5.2 挂载
 
-在 [layout/index.vue](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/layout/index.vue) 挂载 `<AssistantLauncher />`，位于 `.app-wrapper` 内、`demo-banner` 之上；登录页不挂载。
+在 [layout/index.vue](../../ruoyi-ui/src/layout/index.vue) 挂载 `<AssistantLauncher />`，位于 `.app-wrapper` 内、`demo-banner` 之上；登录页不挂载。
 
 ### 5.3 交互
 
@@ -528,7 +530,7 @@ const TARGETS = {
 
 ### 5.6 assistantClient：与 request.js 请求体系对齐（P0）
 
-`fetch` 不会经过 [request.js](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/utils/request.js)，因此以下三件事必须在 `assistantClient` 内单独实现，且 **chat 与 capabilities 两个接口都适用**：
+`fetch` 不会经过 [request.js](../../ruoyi-ui/src/utils/request.js)，因此以下三件事必须在 `assistantClient` 内单独实现，且 **chat 与 capabilities 两个接口都适用**：
 
 | request.js 既有逻辑 | assistantClient 的对应实现 |
 |---|---|
@@ -602,7 +604,7 @@ export async function streamChat(payload, { onEvent, signal }) {
 
 ### 5.7 演示模式（chat + capabilities 双重隔离）
 
-- `assistantClient` 的两个导出函数都先判断 `isDemoMode()`（[auth.js](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-ui/src/utils/auth.js)）；broken / storage-error 态同样为 true，照常本地分流；
+- `assistantClient` 的两个导出函数都先判断 `isDemoMode()`（[auth.js](../../ruoyi-ui/src/utils/auth.js)）；broken / storage-error 态同样为 true，照常本地分流；
 - `demoCapabilities()`：返回 2400 菜单树对应的固定路径与建议问题，与演示环境 `getRouters` 的静态结果保持一致；
 - `demoChatStream()`：本地意图表 + `setTimeout` 伪流式，返回 `meta/delta/action/done` 同构事件，动作同样受本地 allowedPaths 限制；
 - 第二道防线：在 `src/mock/handlers/` 增加 `/apms/assistant/capabilities` handler（若未来有人误用 axios 调它，Demo Adapter 也不会发真实请求）；
@@ -693,11 +695,11 @@ const payload = {
 
 仓库已有两套可用配置，SSE **不新增任何 location**，由后端响应头让 nginx 自动关闭该响应的缓冲：
 
-- **生产** [apms-nginx.conf](file:///Users/limeng/Documents/trae_projects/apms/deploy/apms-nginx.conf)：HTTP default、HTTPS `aoti.apms.top`、HTTPS `www.apms.top` 三个 server 块，各自包含
+- **生产** [apms-nginx.conf](../../deploy/apms-nginx.conf)：HTTP default、HTTPS `aoti.apms.top`、HTTPS `www.apms.top` 三个 server 块，各自包含
   `location ^~ /prod-api/`（`rewrite ^/prod-api/(.*)$ /$1 break;`、透传 `Host/X-Real-IP/X-Forwarded-For/X-Forwarded-Proto`、`proxy_pass http://127.0.0.1:10080;`、connect 30s / read 60s / send 30s）。
-- **UAT** [apms-uat.conf](file:///Users/limeng/Documents/trae_projects/apms/deploy/apms-uat.conf)：`listen 8088`，`location /prod-api/` 反代 `localhost:9080`，read 60s。
+- **UAT** [apms-uat.conf](../../deploy/apms-uat.conf)：`listen 8088`，`location /prod-api/` 反代 `localhost:9080`，read 60s。
 
-做法（[ApmsAssistantController.java](file:///Users/limeng/Documents/trae_projects/apms/ruoyi-admin/src/main/java/com/ruoyi/web/controller/apms/ApmsAssistantController.java)）：
+做法（[ApmsAssistantController.java](../../ruoyi-admin/src/main/java/com/ruoyi/web/controller/apms/ApmsAssistantController.java)）：
 
 ```java
 // chat() 返回 SseEmitter 之前，在同一 HttpServletResponse 上设置
