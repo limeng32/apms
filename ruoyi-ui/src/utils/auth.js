@@ -13,7 +13,7 @@ const TOKEN_COOKIE_DAYS = 730
 /* ============================================================================
  * 一键体验（演示模式）会话
  *
- * 设计不变量（详见 .trae/documents/demo_mode_plan.md §三）：
+ * 设计不变量（详见 .trae/documents/demo_mode_maintenance.md §五）：
  * 1. 演示会话只存 sessionStorage 单键 JSON（mode+token 原子同存），绝不触碰正式
  *    Admin-Token Cookie——Cookie 按 host 共享不按标签页隔离；
  * 2. 会话读取严格区分四态：none / demo / broken / storage-error。

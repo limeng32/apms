@@ -13,18 +13,14 @@ const legacy = new Set([
   'PERMISSION_DESIGN.md',
   'LOGIN_PAGE_DESIGN.md',
   'DASHBOARD_DESIGN.md',
-  'documents/apms_ux_consistency_plan.md',
   'documents/batch_import_plan.md',
   'documents/dashboard_bigscreen_plan.md',
   'documents/demo_mode_maintenance.md',
-  'documents/demo_mode_plan.md',
   'documents/designer_undo_import_plan.md',
   'documents/edition_split_plan.md',
   'documents/index_growth_plan.md',
   'documents/multi_entry_plan.md',
   'documents/rpa_assistant_plan.md',
-  'documents/sms_login_hardening_plan.md',
-  'documents/sms_login_plan.md',
   'documents/trial_demo_plan.md',
 ])
 const kebabMd = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\.md$/

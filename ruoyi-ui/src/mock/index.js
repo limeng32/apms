@@ -2,7 +2,7 @@
  * 演示模式 · Demo Mock 引擎
  *
  * 三部分：
- * 1. normalizeRequest(config) —— adapter 第一道工序（P0，详见 demo_mode_plan.md §五）。
+ * 1. normalizeRequest(config) —— adapter 第一道工序（P0，详见 .trae/documents/demo_mode_maintenance.md §六）。
  *    请求拦截器已把 GET 的 config.params 用 tansParams 拼进 config.url 并清空 params，
  *    adapter 拿到的永远是 '/x/list?pageNum=1'、params={}，必须先规范化再匹配；
  * 2. mockDispatch(ctx) —— method+path 精确/参数段匹配 handler，未匹配不静默成功；

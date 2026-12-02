@@ -77,6 +77,19 @@ description: Reconstruct APMS ruoyi-ui (Vue3 + Element Plus) management list pag
 - **无真机时的移动端测法**：顶层页注入 `position:fixed;width:375px;height:812px` 的**同源 iframe** 指向业务路由——iframe 内 `@media` 按 iframe 宽真实命中（CDP 视口改不了时的可靠替代），逐页读 `contentDocument.documentElement.scrollWidth > contentWindow.innerWidth` 判溢出；iframe 内 Vue app 同样触发 layout 的 <992 mobile 态（抽屉侧栏）。注意同源 iframe 共享 cookie/localStorage：测登录页清 token 前先把值带出 iframe 备份（SPA 跳 /login 会重建 iframe 的 window，备份留在里面会丢），测完恢复；或直接重新走登录接口取 token 写回。
 - **hero 主操作按钮必须渐变**（demo `bg-btn-brand` 口径）：`.rk-header-actions .rk-btn-primary` 与 `.rk-profile-actions .rk-btn-primary` 已在 roster-kit 统一定义为 `linear-gradient(90deg,#2563EB,#06B6D4)` + 品牌色投影 `0 4px 12px rgba(37,99,235,.22)`，hover 切 `#3B82F6→#22D3EE` + 加深投影，禁用态保留渐变（`.is-disabled` 去投影，靠 `.rk-btn:disabled` 的 opacity .45）。**卡片/工具栏内的 rk-btn-sm 小按钮保持纯色**（demo 组件按钮是 `bg-primary` 纯色，只有页级主 CTA 渐变）。新增页面时 hero CTA 必须挂 `rk-btn-primary` 且放进 `rk-header-actions`/`rk-profile-actions`，不要在页面 scoped 自造；私有壳层页（如 athlete 花名册的 `.rp-btn-primary`，样式完全自包含、不 @use kit）需按同口径手写并与 kit 值逐字节保持一致（90deg 两色停、hover、投影）。页头没有创建类主操作的页面（如 rtp、dashboard）不要硬加。**hero 按钮只能有一个 Element Plus 图标（`<el-icon><Xxx/></el-icon>` + 文字），禁止图标与 emoji 并用（comboScore「批量计算」曾 Cpu 图标 + 🧮 emoji 双图标）**；全站 hero 渐变回归时逐页读 getComputedStyle 的 backgroundImage（含 hover），必须全部等于 `linear-gradient(90deg, rgb(37,99,235), rgb(6,182,212))` / hover `rgb(59,130,246)→rgb(34,211,238)`，el-button 页要重点查：kit 规则 0,3,0 特异度压过 EP `.el-button--primary:hover/focus` 的 0,2,0，hover 不应闪纯色。**渐变按钮必须 `border:0`（不能保留 1px 透明边框）**：`background` 简写后 `background-origin` 初始 padding-box、`background-clip` 初始 border-box、`background-repeat` 默认 repeat——渐变图像按 padding-box 定位却裁剪铺到 border-box，1px 边框环由**相邻重复平铺块**填充：左缘=上一块末端色（青）、右缘=下一块起点色（蓝），实测像素为左 #02B7D5/右 #2663EB 的反色细线（demo Tailwind preflight `border-width:0`，两盒重合无此问题）。注意把 `background-clip:border-box` 长属性写在 `background` 简写之前会被简写重置（无效修复，曾因此返工一轮）；若要保边框只能显式 `background-origin:border-box`（且长属性必须在简写之后）。全站 `*{box-sizing:inherit}`(border-box)，去边框不改变按钮外尺寸。排查此类"色线"先用 PIL 读截图边缘像素列取色，勿凭猜测改 CSS。
 
+## APMS 列表页交互统一（现行长期规范）
+
+> 来源：原 `documents/apms_ux_consistency_plan.md` 的已确认统一口径；具体代码以当前分支为准。这里保留行为契约，不保留已执行的逐页改造清单。
+
+- **搜索**：本地数据用 computed 即时筛选；服务端请求用 watch + 300ms 防抖；无专门「搜索」按钮，保留「重置」；不要重复绑定 Enter 发多次请求。
+- **行操作**：≤3 项平铺 `rk-link`，危险操作用 `is-danger`；>3 项将非主操作收入 `⋮`；文字统一「查看 / 编辑 / 删除」，不使用「改 / 删」单字。花名册按业务称「离队 / 退役 / 重入队」。
+- **确认和弹窗**：写操作通过 `$modal.confirm(content, title)` 带具体动作标题（默认「系统提示」仍兼容）；表单保留 `el-dialog`，取消在左、主操作在右；按钮文案不插字间空格（取消、确定、保存等）。详情抽屉不强行改成表单弹窗。
+- **表格主列**：有批量功能才保留首列 checkbox，并支持全选/半选；否则以人员或名称等主体列开头，避免无信息量的 `#` 序号列。删除列后同步核对空态 `colspan`、宽度、key。
+- **分页**：对业务列表统一 `RkPager`/`rk-pager` 视觉与服务端分页口径，不为了风格统一强迫所有手写分页重构。删空页回退仍需正确。
+- **空态**：用 roster-kit `.rk-empty`（花名册为 `.rp-empty`），灰色线性空盒图标 + 两行文案；小型弹层空态按尺寸适配，不复制业务逻辑。
+- **抽屉底栏**：复用 `.rk-drawer-foot`，只放弹层级操作，不把内嵌列表按钮全部下沉。
+- **验证**：抽查即时搜索/重置、实际权限按钮、操作列收纳、动作确认标题、弹窗按钮顺序、勾选半选、空状态与窄屏横向滚动；检查真实后端/权限边界不因样式调整改变。
+
 ## 红线（违反即返工）
 
 - 不动任何 API 文件、后端、SQL、路由、菜单。
