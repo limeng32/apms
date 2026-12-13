@@ -35,6 +35,7 @@
 | [batch_import_plan](./documents/batch_import_plan.md) | **implemented（主体）**：两阶段导入；安全/幂等边界仍须代码审查 |
 | [dashboard_bigscreen_plan](./documents/dashboard_bigscreen_plan.md) | **implemented（主体）**：数据驾驶舱大屏门面 |
 | [rpa_assistant_plan](./documents/rpa_assistant_plan.md) | **implemented M1**：正文保留旧端点历史，顶部迁移说明优先 |
+| [rpa_controlled_action_plan](./documents/rpa-controlled-action-plan.md) | **草案待评审**：M3 受控动作第一批（openDialog + tabKey + 动作审计表），未开始实现 |
 | [edition_split_plan](./documents/edition_split_plan.md) | **implemented（主要链路）**：Standard/AI 双构建；部署实测另行验收 |
 | [trial_demo_plan](./documents/trial_demo_plan.md) | **已实现代码、待按文档执行目标环境验收**：退出到正式站 `/` |
 | [designer_undo_import_plan](./documents/designer_undo_import_plan.md) | **approved? 否：待批**；不能据此认定 Undo/Redo 已实现 |
