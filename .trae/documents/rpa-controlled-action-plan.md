@@ -16,10 +16,11 @@
 > 6. 消息审计写入晚于 done 事件，回执可能在审计行提交前到达而 404 丢失。根因修复为 SSE 成功路径「先落审计后发动作/done」（§5.3.4），并以客户端有界重试 + 待发队列兜底反馈传输层故障（§4.6）；源行缺失的死局由第 9 条修订拦截。
 > 7. payload v2 只定义字段未规定写入时机，且 running 刷新后语义无归属。补充状态转换同步落盘纪律（§4.7 时机表、`setActionState` 统一入口）与客户端内部 `interrupted` 状态（§4.5）：running 残留恢复即中断，锁定不重放、不冒充结果、不进 DB 枚举。
 > 8. `chk_action_decision` 原为单向蕴含，漏放非法组合 `(1,cancelled)`；改为完整合法组合枚举。另补 MySQL <8.0.16 CHECK 不强制执行的版本守卫（PREPARE 哨兵表中止补丁），并明确应用层 DTO 校验才是跨版本主防线，见 §5.3.1。
-> 9. `finishOnce` 吞掉 insert 异常后 openDialog 仍会下发，回执必然永久 404 且待发队列无法补建源行。拆分为 terminalWon/auditPersisted 两事实：openDialog 仅在审计真实落库后下发，失败时抑制动作、降级文字指引；普通问答与 navigate 保留 M1 容错，见 §5.3.4、§4.6。
+> 9. `finishOnce` 吞掉 insert 异常后 openDialog 仍会下发，回执必然永久 404 且待发队列无法补建源行。初次修订引入 auditPersisted 抑制规则；其状态机缺陷后由第 13 条两阶段重构彻底解决，openDialog 抑制规则保留于新状态机中，见 §5.3.4、§4.6。
 > 10. `session_id` 注释误标为「非客户端入参」。核验代码后确认其原始值由客户端生成、服务端仅做 UUID v4 校验后保存；修正字段注释与事实源描述，明确它是关联标识而非鉴权凭证，安全依据为 messageId/userId 归属/action_json 交叉验证，见 §5.3.1、§5.3.2、§5.4。
 > 11. 待发队列存在 401 入队与登出清理的矛盾，且 sessionStorage/FIFO 的丢失边界被「绝不静默丢弃」过度承诺掩盖。明确功能定位为 best-effort 辅助统计：401 不重试不入队、队列随会话清理，列明四类已知丢失且不补偿，权威证据仍归业务库/sys_oper_log，见 §4.6、§5.4 要点 8。
 > 12. 「persist 失败只 warn 不阻断」与防重复承诺矛盾：存储故障时 openDialog 仍执行，刷新后 awaiting-confirm 复活可重复触发。改为分级闸门——openDialog 的 running 落盘失败即中止（弹窗从未打开，可安全重试），navigate/highlight 只读放行；saveAssistantSession 改返回 boolean、setActionState 透传该结果，见 §4.4 步骤 0、§4.7 纪律 3。
+> 13. 单阶段 CAS 把「审计已插入」与「流已完成」混为一谈：SUCCESS 在发送前锁死，断连/超时后 DB 仍记 success，且 terminalWon 未被消费。重构为两阶段状态机（PENDING→PROCESSING→SUCCESS/ABORTED/ERROR）：processing 行 + CAS 闸门先行，终态按真实发送结果 updateStatus 收敛，terminalWon=false 必停；auditPersisted 改以 insert rows>0 判定；补丁幂等放宽 M1 CHECK 加入 processing，见 §5.3.4、§5.4 要点 9。
 
 ---
 
@@ -373,7 +374,7 @@ PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 |---|---|---|
 | 1 | DTO 字段格式、result 枚举校验；决策一致性：`result=cancelled` 必须 `confirmed=false`，其余三值必须 `confirmed=true`（复用 `AiRequestException`） | 400 |
 | 2 | 按 userId 独立限流（见下），先限流再查库 | 429 |
-| 3 | `apms_assistant_log` 按 messageId 查原始消息（Mapper 新增 `selectByMessageId`） | 查无 → 404 |
+| 3 | `apms_assistant_log` 按 messageId 查原始消息（Mapper 新增 `selectByMessageId`，**只按主键 message_id 过滤、不带 status 条件**，processing 行同样可被查到） | 查无 → 404 |
 | 4 | 原始消息 `user_id` == 当前登录 userId；不匹配与「查无」返回**完全相同**的 404，避免跨账号探测消息是否存在 | 404 |
 | 5 | 原始消息 `session_id` 与入参 sessionId 一致 | 400 |
 | 6 | 原始消息 `action_json` 非空，fastjson2 解析出 `type` 与语义键（本批即 `dialogKey`；`tabKey` 同快照保留）；本批反馈端点只受理 `openDialog`，navigate/highlight 不产生回执 | 无动作/类型不受理 → 400 |
@@ -432,82 +433,115 @@ key 推导与调用点：
 2. 两套 key 在 Redis 中天然隔离，窗口计数互不影响；Lua 脚本、`RedisTemplate`、429 异常类型全部复用，不新增基础设施；
 3. 先限流（校验链步骤 2）再查库，超限请求不触发任何 SQL。
 
-#### 5.3.4 SSE 审计时序重构：先落库，后发动作与 done（竞态根因修复）
+#### 5.3.4 SSE 审计两阶段状态机：持久化与完成态分离（竞态根因修复）
 
 **缺陷事实（已核验 [AssistantStreamService.java](../../ruoyi-ai/src/main/java/com/ruoyi/ai/plugin/rpa/stream/AssistantStreamService.java) 当前代码）**：
 
-1. 成功路径顺序为 `send(done)` → `doneSent=true` → `finishOnce(SUCCESS)`（内含审计 insert）→ `emitter.complete()`。前端收到 done 且打字结束后即可点击动作，若反馈请求先于审计事务到达，§5.3.2 步骤 3 查无消息 → 404，回执永久丢失；
-2. `finishOnce` 内的 insert 异常被 catch 后仅记日志，方法 void——即使改为返回 boolean，也只表达 CAS 归属，**不代表审计行真实落库**。若 openDialog 消息的审计 insert 失败，动作仍下发，反馈将永远 404；而 §4.6 待发队列只能存回执、无法补建缺失的源行，死局无法自愈。错误路径则本就是「先 finishOnce(ERROR) 再 send(error)」，只有成功路径倒置。
+1. M1 成功路径 `send(done)` → `doneSent=true` → `finishOnce(SUCCESS)`，审计在 done 之后，反馈可能先于审计到达而 404；
+2. 上一版修订把 `finishOnce(SUCCESS)` 提到发送之前，但引入新问题：**SUCCESS 在 action/done 真正发出前就被 CAS 永久锁定**。若随后 send 抛 IOException 或 onTimeout 抢先，ABORTED/ERROR 的 CAS 必然失败，DB 永久记录 success 而流实际中断——状态语义失真；
+3. `FinishResult.terminalWon` 没有被消费：超时回调赢得 CAS 后，工作线程仍可能继续 send action/done，不是完整的并发状态机；
+4. `auditPersisted` 仅以「没抛异常」判定，未使用 Mapper 返回的影响行数；MyBatis `insert` 本就返回 int（[ApmsAssistantLogMapper](../../ruoyi-ai/src/main/java/com/ruoyi/ai/plugin/rpa/persistence/ApmsAssistantLogMapper.java) 现有签名），应以 rows>0 为准。
 
-**修复一：`finishOnce` 拆分两个事实，返回结果对象**
+**核心思路：把两个概念拆成两阶段，不再用一次 CAS 同时表达**
+
+- 事实 A「审计行已持久化」——由 insert rows>0 证明；
+- 事实 B「SSE 流成功完成」——由所有 send 成功后才允许进入的 SUCCESS 终态证明。
+
+**状态枚举与流转（Terminal 增加唯一中间态 PROCESSING）**：
+
+```
+PENDING ──工作线程 insert processing(rows>0) + CAS 赢──> PROCESSING
+PROCESSING ──meta/delta/action/done 全部 send 成功 + CAS──> SUCCESS（update）
+PROCESSING ──send 抛 IOException/IllegalStateException──> ABORTED（update）
+PENDING/PROCESSING ──onTimeout──> ERROR（update 或 insert 兜底）
+PENDING/PROCESSING ──onCompletion/onError（doneSent=false）──> ABORTED（update 或 insert 兜底）
+```
+
+SUCCESS/ERROR/ABORTED 是终态，PROCESSING 是唯一中间态；终态 CAS 只能赢一次。
+
+**阶段一：插入 processing 行并争夺流控制权**
 
 ```java
-/** 终态处理结果：CAS 归属与审计持久化是两个独立事实，禁止合并为一个 boolean */
-static final class FinishResult {
-    final boolean terminalWon;     // 本次调用是否赢得终态 CAS
-    final boolean auditPersisted;  // 审计 insert 是否真实成功（terminalWon=false 时无意义，置 false）
-    // 静态工厂：won(persisted) / lost()
-}
+// Mapper 新增：int updateStatus(@Param("messageId") String id,
+//                               @Param("status") String s, @Param("errorMsg") String e);
+// insert 已返回 int；auditPersisted 判定从「无异常」改为 rows > 0
+int rows = 0;
+try { rows = assistantLogMapper.insert(processingRow); }
+catch (Throwable e) { log.error("[assistant] processing insert failed, messageId={}", messageId, e); }
+boolean auditPersisted = rows > 0;
 
-private FinishResult finishOnce(StreamContext ctx, AtomicReference<Terminal> state,
-                                Terminal next, String errorMsg) {
-    if (!state.compareAndSet(Terminal.PENDING, next)) {
-        return FinishResult.lost();
-    }
-    // …组装 row 不变…
-    boolean persisted = true;
-    try {
-        assistantLogMapper.insert(row);
-    } catch (Throwable e) {
-        persisted = false;
-        log.error("[assistant] audit insert failed, messageId={}", ctx.messageId, e);
-    }
-    return FinishResult.won(persisted);
+// CAS 赢得 PROCESSING 才代表本线程仍持有流控制权；回调抢先则 terminalWon=false，必须停止成功路径
+boolean terminalWon = state.compareAndSet(Terminal.PENDING, Terminal.PROCESSING);
+if (!terminalWon) {
+    return;  // 超时/断连回调已定终态，工作线程不再发送任何事件
 }
 ```
 
-**修复二：成功路径按「动作是否依赖审计行」分级处理**
+**阶段二：发送事件（openDialog 抑制规则挂在 auditPersisted 上，不变）**
 
 ```java
 send(emitter, "meta", meta(messageId));
-AssistantReply reply = assistantProvider.reply(request, principal);
-ctx.answer.set(reply.getAnswer());
-ctx.intent.set(reply.getIntent());
-if (reply.getAnswer() != null && !reply.getAnswer().isEmpty()) {
-    send(emitter, "delta", single("text", reply.getAnswer()));
-}
-AssistantAction action = reply.getAction();
-boolean openDialog = action != null && "openDialog".equals(action.getType());
-if (action != null) {
-    ctx.actionJson.set(JSON.toJSONString(action));
-}
-
-// 先定终态并写审计，拿到两个独立事实后再决定动作是否下发
-FinishResult fr = finishOnce(ctx, state, Terminal.SUCCESS, null);
-
-if (action != null && (!openDialog || fr.auditPersisted)) {
-    // navigate/highlight 无回执依赖，维持 M1 容错；openDialog 必须审计已落库才下发
+// delta…（reply 在阶段一前已取得，answer/intent/actionJson 已写入 ctx）
+if (action != null && (!openDialog || auditPersisted)) {
     send(emitter, "action", action);
-} else if (openDialog && !fr.auditPersisted) {
-    // 审计缺失：抑制受控动作，改发文字指引，前端无 action 事件即无按钮、无回执链路
-    send(emitter, "delta", single("text",
-        "\n（当前审计服务暂不可用，受控打开动作已暂停。你仍可按上述步骤手动进入页面操作，稍后再试即可恢复。）"));
-    log.warn("[assistant] openDialog suppressed due to audit failure, messageId={}", messageId);
+} else if (openDialog && !auditPersisted) {
+    send(emitter, "delta", single("text", "…受控打开动作已暂停，可手动进入页面操作…"));
 }
-
-send(emitter, "done", single("finishReason", "stop"));
-doneSent.set(true);
-emitter.complete();
+send(emitter, "done", single("finishReason", "stop"));   // 任一 send 抛异常即跳出
 ```
+
+**阶段三：按真实发送结果收敛终态**
+
+```java
+// 全部 send 成功：PROCESSING -> SUCCESS，先 update 再置 doneSent
+if (state.compareAndSet(Terminal.PROCESSING, Terminal.SUCCESS)) {
+    assistantLogMapper.updateStatus(messageId, "success", null);
+    doneSent.set(true);
+    emitter.complete();
+}
+```
+
+```java
+catch (IOException | IllegalStateException e) {
+    // 发送中断：PROCESSING -> ABORTED 并 update；不调用 complete，容器随后触发 onCompletion，其 CAS 会失败而不重复
+    if (state.compareAndSet(Terminal.PROCESSING, Terminal.ABORTED)) {
+        assistantLogMapper.updateStatus(messageId, "aborted", "client-disconnected");
+    }
+}
+```
+
+**回调侧统一入口 `transitionTo(target, errorMsg)`（替代原 finishOnce 的回调职责）**：
+
+1. CAS：`PENDING/PROCESSING -> target`，失败说明终态已定，直接返回；
+2. 赢得后先 `updateStatus(messageId, target, errorMsg)`；
+3. 若 update 返回 0（PENDING 阶段回调，processing 行还没插入——如 reply 执行中断连），**insert 一条带终态的审计行兜底**（此时 answer/actionJson 可能为空，如实落库）；
+4. `onCompletion` 仍保留 `doneSent` 前置判断；`onTimeout→ERROR`、`onError/onCompletion→ABORTED` 的映射不变；
+5. 工作线程 catch Throwable（provider 等内部异常）走同一入口落 ERROR，再尝试 send error 事件。
 
 配套规则与正确性论证：
 
-1. **事件顺序调整为 meta → delta(s) → [action 或指引 delta] → done**：M1 前端本就把 action 事件缓存到打字结束后才渲染 chip，追加 delta 也走同一打字队列，顺序变化对前端无破坏；
-2. **分级容错**：普通问答与 navigate/highlight 保留 M1「审计失败不影响回答」的策略（无服务端回执依赖）；仅 openDialog 因反馈端点强依赖源行而被抑制——助手降级为 M1 式文字指引，用户仍可手动操作，能力收缩但不产生不可审计的动作；
-3. **抑制即无回执**：前端收不到 action 事件，消息上不存在按钮，因此不会产生反馈请求、不会进待发队列，从源头消除「404 死局」；待发队列的职责收敛为「源行已存在时反馈传输层的临时失败」，不再承担也无法承担源行补建；
-4. **并发安全不变**：若客户端在 finishOnce 与 done 之间断开，`onCompletion` 因 `doneSent=false` 尝试 `finishOnce(ABORTED)`，CAS 已被 SUCCESS 占用而 lost，不会产生第二条审计；
-5. **happens-before 成立**：能下发的 openDialog 动作，其审计行必先于 action/done 提交，同一条 TCP 连接上浏览器不可能在收到动作前发出反馈，正常时序的 404 窗口被结构性消除；
-6. 心跳、SseEmitter 超时（180s）、`message_id` 唯一索引、错误/超时路径均不动；错误路径不携带动作，`FinishResult.auditPersisted` 仅用于日志，不改变其事件序列。
+1. **terminalWon=false 必停**：阶段一 CAS 失败立即 return，工作线程不会在回调定终态后再发 action/done，修复问题二；
+2. **SUCCESS 只在全部 send 成功后出现**：send 失败走 ABORTED 且 update 真实改库，DB 状态与流结果一致，修复问题一；
+3. **auditPersisted 以 rows>0 判定**：insert 异常或 0 行都视为未持久化，openDialog 抑制逻辑不再建立在「无异常」的弱判定上；
+4. **happens-before 仍成立且更强**：能下发的 openDialog，其 processing 行已提交；反馈校验链（§5.3.2）只校验行存在/归属/session/action_json，不依赖 status——即使反馈恰好在 processing 窗口到达，源行与 action_json 已在，校验仍正确；正常时序下行在 done 前已更新为 success；
+5. **openDialog 抑制语义不变**：auditPersisted=false 时不发 action，前端无按钮即无回执，404 死局仍被源头拦截；
+6. **processing 残留（JVM 崩溃/硬杀）**：进程死亡来不及 update，行会留在 processing。不做自动清理（无法区分存活中的长请求，SSE 上限 180s）；定义为可观测的崩溃信号，提供手工识别 SQL（`WHERE status='processing' AND create_time < NOW() - INTERVAL 10 MINUTE`），补丁注释写明；
+7. 心跳、SseEmitter 180s 超时、`message_id` 唯一索引、前端协议均不动；`doneSent` 语义收敛为「done 已真实发送」。
+
+**SQL 联动（并入本批补丁，§5.3.1）**：processing 必须进入 M1 既有表的 CHECK 白名单，否则 insert 被拒。补丁以 information_schema 守卫幂等放宽约束：
+
+```sql
+-- 仅当现有 CHECK 未包含 processing 时执行（MySQL 8.0.16+，CHECK_CONSTRAINTS.CHECK_CLAUSE 可见）
+SET @need := (SELECT COUNT(1) FROM information_schema.CHECK_CONSTRAINTS
+               WHERE constraint_schema = DATABASE()
+                 AND table_name = 'apms_assistant_log'
+                 AND constraint_name = 'chk_assistant_status'
+                 AND CHECK_CLAUSE NOT LIKE '%processing%');
+SET @ddl := IF(@need = 1,
+  'ALTER TABLE apms_assistant_log DROP CHECK chk_assistant_status, ADD CONSTRAINT chk_assistant_status CHECK (status IN (''success'',''error'',''aborted'',''processing''))',
+  'SELECT ''chk_assistant_status already includes processing, skipped'' AS msg');
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+```
 
 ### 5.4 审计可信边界（必须随表一起交付的语义约定）
 
@@ -528,12 +562,14 @@ emitter.complete();
 6. 前端 `interrupted`（执行中刷新）**不产生任何服务端记录**：结果未知即不回执，action_log 中没有也不应该有对应行；统计时该消息只在消息审计表中存在，不得按成功或失败推断。
 7. 审计 insert 失败时被抑制的 openDialog（§5.3.4）：消息审计表无该 messageId 行、action_log 也必然无行，前端只收到文字指引；两表 JOIN 不到回执是预期行为而非数据缺失。
 8. **待发队列是 best-effort 而非可靠投递**：sessionStorage 随标签页销毁、FIFO 溢出、401/登出清理、存储不可用都会导致回执缺失；action_log 允许少量缺行，统计口径需容忍。需要逐条可靠追溯动作的诉求不成立——权威证据在业务库与 sys_oper_log，本批不为此建设服务端消息可靠投递系统。
+9. **processing 是瞬态而非业务结论**：`apms_assistant_log.status=processing` 只表示流尚未走完终态收敛；SUCCESS 才是完整送达的证据，ABORTED/ERROR 表示中断/故障。JVM 崩溃留下的超时 processing 行是崩溃信号，统计完成率时必须排除，不能按成功计。
 
 ### 5.5 不做的后端改动
 
-- 心跳、SseEmitter 180s 超时、CAS 终态机、`apms_assistant_log` 表结构均不动（仅给其 Mapper 增加只读 `selectByMessageId`）；SSE 唯一改动是 §5.3.4 的成功路径时序（先审计、按持久化结果决定是否下发 openDialog、最后 done）与 `finishOnce` 返回 `FinishResult`（terminalWon/auditPersisted 两事实），事件协议、帧格式、线程池不变；
-- 不新增权限点、不新增菜单；
-- provider 字段仍为 `pseudo`，meta.version 保持 `v1`（纯增量协议，无破坏）。
+- 心跳、SseEmitter 180s 超时、`message_id` 唯一索引、事件协议、帧格式、线程池均不动；
+- `apms_assistant_log` 表结构不改列，仅：①Mapper 增加只读 `selectByMessageId` 与 `updateStatus`；②CHECK 约束经补丁幂等放宽为四状态（§5.3.4 SQL 联动）；
+- SSE 流服务改动限定在 §5.3.4：Terminal 增 PROCESSING、insert/update 两阶段持久化、`transitionTo` 回调统一入口、openDialog 抑制规则；
+- 不新增权限点、不新增菜单；provider 字段仍为 `pseudo`，meta.version 保持 `v1`（纯增量协议，无破坏）。
 
 ---
 
@@ -582,14 +618,20 @@ emitter.complete();
   7. 无权限账号触发动作时回执落 `confirmed=1, result='no-perm'`（可通过收回权限点模拟），与 failed 行可区分；
   8. **竞态时序验收**：正常 chat 后立即（最快手速）确认动作，反馈首次请求即 200——可在 `apms_assistant_log` 与 `apms_assistant_action_log` 对照 create_time 验证审计行先于/同时于 done 到达；另用网络节流（Slow 3G）重复 5 轮不出现 404 落库失败；
   9. 模拟瞬时 5xx（临时停服或打桩）后恢复：回执经重试或待发队列在**同一登录态内**最终落库；同时验证 best-effort 边界——登出/401 时队列被清理且无报错、队列超 10 条溢出仅 warn；
-  10. **审计 insert 故障降级（打桩让 ApmsAssistantLogMapper.insert 抛异常）**：openDialog 意图的回答正常返回、**无 action 事件**（无确认按钮），尾部出现动作暂停指引；navigate 意图仍正常下发导航动作；恢复后新一轮 openDialog 恢复正常；action_log 中无故障期间 messageId 的任何行；
-  11. **执行中刷新**：点「确认执行」后在 running 期间立即刷新，恢复后该动作显示「执行中断」且按钮锁定、不可重放；`apms_assistant_action_log` 无该 messageId 的回执行；再次刷新状态不变；
-  12. **写入时机抽查**：DevTools 中在 running/opened/cancelled 各转换断点检查 sessionStorage，确认每次转换当次已落盘，无滞后；
-  13. **存储故障闸门（DevTools 用站点设置禁用存储或打桩配额溢出）**：openDialog 确认后不打开弹窗、面板提示动作未执行、当前会话内消息状态为 failed；navigate 仍可正常跳转；故障期间刷新会回到 awaiting-confirm（failed 同样无法落盘），此时重试是安全的——闸门保证过弹窗从未被打开；恢复存储后新一轮动作全程正常；
+  10. **审计 insert 故障降级（打桩让 ApmsAssistantLogMapper.insert 抛异常或返回 0）**：openDialog 意图的回答正常返回、**无 action 事件**（无确认按钮），尾部出现动作暂停指引；navigate 意图仍正常下发导航动作；恢复后新一轮 openDialog 恢复正常；action_log 中无故障期间 messageId 的任何行；
+  11. **两阶段状态机并发验收**：
+      - 正常完成：消息审计行先 processing 后 success，全程无 aborted 残留；
+      - 发送中断连（action/done 发送前断开连接）：行最终为 aborted，不出现 success；
+      - 触发 180s 超时：行最终为 error（TIMEOUT），工作线程不再补发 action/done（查访问日志无后续事件）；
+      - 模拟 JVM 中断后重放：手工把一行留置 processing，用识别 SQL 可查出；重跑补丁 CHECK 放宽语句幂等无副作用；
+  12. **执行中刷新**：点「确认执行」后在 running 期间立即刷新，恢复后该动作显示「执行中断」且按钮锁定、不可重放；`apms_assistant_action_log` 无该 messageId 的回执行；再次刷新状态不变；
+  13. **写入时机抽查**：DevTools 中在 running/opened/cancelled 各转换断点检查 sessionStorage，确认每次转换当次已落盘，无滞后；
+  14. **存储故障闸门（DevTools 用站点设置禁用存储或打桩配额溢出）**：openDialog 确认后不打开弹窗、面板提示动作未执行、当前会话内消息状态为 failed；navigate 仍可正常跳转；故障期间刷新会回到 awaiting-confirm（failed 同样无法落盘），此时重试是安全的——闸门保证过弹窗从未被打开；恢复存储后新一轮动作全程正常；
 - SQL 补丁执行验收（用户本人执行时）：
   1. 先跑版本守卫段，确认输出 `mysql >= 8.0.16, CHECK enforced` 与实际 `VERSION()`；
   2. 建表后查 `information_schema.CHECK_CONSTRAINTS`（WHERE constraint_schema=DATABASE() AND table_name='apms_assistant_action_log'）确认三条 CHECK 已注册；
   3. 手工尝试插入非法组合 `(confirmed='1', result='cancelled')` 与 `(confirmed='0', result='opened')`，均被 CHECK 拒绝（errno 3819），合法四组合可插入后清理；
+  4. 查 `apms_assistant_log` 的 `chk_assistant_status` 的 CHECK_CLAUSE 已含 `processing`；手工插一条 status=processing 的行成功、插 status=unknown 被拒，验证后清理；重跑整个补丁确认两段 ALTER/建表均幂等跳过；
 - 页面视觉与真机交互由用户在浏览器自行验收（含 H5 底部面板内联确认条、弹窗 append-to-body 层级）。
 
 ---
@@ -602,12 +644,12 @@ emitter.complete();
 2. `service/PseudoAssistantProvider.java`：两意图动作构建与无权限回退
 3. `domain/assistant/AssistantActionFeedback.java`：反馈请求 DTO（新，仅传输/交叉校验用；含 confirmed 布尔与 result 四值枚举）
 4. `domain/ApmsAssistantActionLog.java`：动作回执域对象（新，confirmed/result 两字段）
-5. `persistence/ApmsAssistantActionLogMapper.java` + `resources/mapper/rpa/ApmsAssistantActionLogMapper.xml`（新，insert/幂等查询）；既有 `ApmsAssistantLogMapper(.xml)` 增加只读 `selectByMessageId`
+5. `persistence/ApmsAssistantActionLogMapper.java` + `resources/mapper/rpa/ApmsAssistantActionLogMapper.xml`（新，insert/幂等查询）；既有 `ApmsAssistantLogMapper(.xml)` 增加只读 `selectByMessageId` 与 `updateStatus`（两阶段状态收敛）
 6. `web/RpaAssistantController.java`：新增 `/action-feedback` 端点，编排 §5.3.2 八步校验链
 7. `service/IAssistantService.java` + `impl/AssistantServiceImpl.java`：反馈 DTO 校验与 action_json 解析比对逻辑
 8. `ratelimit/AssistantRateLimiter.java`：新增 `check(namespace, userId, count, seconds)` 重载与 `NS_FEEDBACK` 常量；旧 `check(userId, count, seconds)` 保留并委托，chat 的 key 与行为不变
-9. `stream/AssistantStreamService.java`：`finishOnce` 返回 `FinishResult`（terminalWon/auditPersisted）；成功路径先审计，openDialog 仅在审计落库后下发、失败则抑制动作改发文字指引，navigate 维持容错；最后发 done（§5.3.4）；事件协议与其余编排不动
-10. `patches/patch-1.0-<时间戳>.sql`：版本守卫（PREPARE 哨兵表，<8.0.16 中止）+ 新表 DDL（完整组合枚举 CHECK 三条、uk_message_id 唯一约束，幂等，用户执行）
+9. `stream/AssistantStreamService.java`：Terminal 增 PROCESSING 的两阶段状态机——insert(rows>0) processing 行 + CAS 闸门 → 发送 → 按真实结果 updateStatus 收敛 success/aborted/error；`transitionTo` 统一回调入口（update 0 行时 insert 兜底）；openDialog 抑制规则保留；事件协议与线程池不动
+10. `patches/patch-1.0-<时间戳>.sql`：版本守卫 + 新表 DDL（完整组合枚举 CHECK 三条、uk_message_id）+ 幂等放宽 `apms_assistant_log` 的 chk_assistant_status 加入 processing（用户执行）
 
 **前端（12 项）**
 
@@ -629,8 +671,9 @@ emitter.complete();
 
 | 风险 | 对策 |
 |---|---|
-| **done 先于消息审计落库，回执 404 导致审计永久丢失（竞态）** | 根因修复：SSE 成功路径先 `finishOnce` 提交审计再发动作/done（§5.3.4），同一 TCP 连接的 happens-before 结构性消除窗口；兜底：客户端对 404/5xx 有界退避重试 3 次 + best-effort 待发队列覆盖同登录态临时故障；CAS 保证时序调整不产生重复审计 |
-| **审计 insert 被吞错仍下发 openDialog，回执必然永久 404（待发队列无法补建源行）** | `finishOnce` 拆分 terminalWon/auditPersisted 两事实；openDialog 仅在 auditPersisted=true 时下发，失败则抑制动作、改发文字指引，无按钮即无回执死局；navigate 无回执依赖，保留 M1 容错；§6.3 打桩验收 |
+| **done 先于消息审计落库，回执 404 导致审计永久丢失（竞态）** | 两阶段状态机：processing 行先于事件发送（§5.3.4），同一 TCP 连接 happens-before 结构性消除窗口；客户端 best-effort 重试 + 待发队列覆盖同登录态临时故障 |
+| **SUCCESS 在发送完成前被 CAS 锁死，断连/超时后 DB 仍记 success；terminalWon 被忽略** | 持久化与完成态拆分：insert processing 仅过 CAS 闸门，SUCCESS 只在全部 send 成功后经 updateStatus 落库；terminalWon=false 工作线程立即停发；send 失败/超时由 transitionTo 收敛 aborted/error 并真实改库；§6.3 并发验收 |
+| JVM 崩溃留下 processing 残留行 | 不自动清理（避免误杀存活请求）；定义为崩溃信号，提供 10 分钟阈值识别 SQL；统计口径排除 processing（§5.4 要点 9） |
 | 懒挂载子页未注册导致找不到处理器 | `waitRpaAction` 5s 等待 + actionSeq 作废，超时静默降级，与 M1 锚点策略一致 |
 | standard 构建误打包 AI 代码 | 业务页只走 `@ai` 别名；空桩同形；build:standard 后 dist grep 自检 |
 | 组件重复实例/失效处理器 | onMounted 注册、onUnmounted 注销；键冲突 dev warn；执行前重新等待注册 |
