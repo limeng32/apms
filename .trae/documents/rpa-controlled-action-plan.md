@@ -13,9 +13,13 @@
 > 3. 前端状态机与数据库枚举语义不一致（confirmed 同时表达「点了确认」与「成功」）。修订为两个正交字段：`confirmed`（用户决策）+ `result` 四值终态（opened/cancelled/failed/no-perm），前后端枚举逐字一致，见 §4.5、§5.3.1。
 > 4. 反馈限流原描述未给出独立 key 的实现方式，直接复用 `check()` 会与聊天共用计数。修订为 namespace 重载：旧方法签名与 chat key 字节级不变，反馈走 `assistant:feedback:user:{userId}`，见 §5.3.3。
 > 5. prefill/athleteId 在首批没有任何消费者（两个弹窗均忽略），属于无消费者的预留字段。本批整体移除 prefill 协议字段、Prefill 嵌套类与注册表 payload 形参，动作零入参；预填能力推迟到第二批有真实上下文弹窗时再向后兼容引入，见 §1.2、§3.1、§9。
-> 6. 消息审计写入晚于 done 事件，回执可能在审计行提交前到达而 404 丢失。根因修复为 SSE 成功路径「先落审计后发 done」（§5.3.4），并以客户端有界重试 + 待发队列兜底残余的 DB 故障场景（§4.6）。
+> 6. 消息审计写入晚于 done 事件，回执可能在审计行提交前到达而 404 丢失。根因修复为 SSE 成功路径「先落审计后发动作/done」（§5.3.4），并以客户端有界重试 + 待发队列兜底反馈传输层故障（§4.6）；源行缺失的死局由第 9 条修订拦截。
 > 7. payload v2 只定义字段未规定写入时机，且 running 刷新后语义无归属。补充状态转换同步落盘纪律（§4.7 时机表、`setActionState` 统一入口）与客户端内部 `interrupted` 状态（§4.5）：running 残留恢复即中断，锁定不重放、不冒充结果、不进 DB 枚举。
 > 8. `chk_action_decision` 原为单向蕴含，漏放非法组合 `(1,cancelled)`；改为完整合法组合枚举。另补 MySQL <8.0.16 CHECK 不强制执行的版本守卫（PREPARE 哨兵表中止补丁），并明确应用层 DTO 校验才是跨版本主防线，见 §5.3.1。
+> 9. `finishOnce` 吞掉 insert 异常后 openDialog 仍会下发，回执必然永久 404 且待发队列无法补建源行。拆分为 terminalWon/auditPersisted 两事实：openDialog 仅在审计真实落库后下发，失败时抑制动作、降级文字指引；普通问答与 navigate 保留 M1 容错，见 §5.3.4、§4.6。
+> 10. `session_id` 注释误标为「非客户端入参」。核验代码后确认其原始值由客户端生成、服务端仅做 UUID v4 校验后保存；修正字段注释与事实源描述，明确它是关联标识而非鉴权凭证，安全依据为 messageId/userId 归属/action_json 交叉验证，见 §5.3.1、§5.3.2、§5.4。
+> 11. 待发队列存在 401 入队与登出清理的矛盾，且 sessionStorage/FIFO 的丢失边界被「绝不静默丢弃」过度承诺掩盖。明确功能定位为 best-effort 辅助统计：401 不重试不入队、队列随会话清理，列明四类已知丢失且不补偿，权威证据仍归业务库/sys_oper_log，见 §4.6、§5.4 要点 8。
+> 12. 「persist 失败只 warn 不阻断」与防重复承诺矛盾：存储故障时 openDialog 仍执行，刷新后 awaiting-confirm 复活可重复触发。改为分级闸门——openDialog 的 running 落盘失败即中止（弹窗从未打开，可安全重试），navigate/highlight 只读放行；saveAssistantSession 改返回 boolean、setActionState 透传该结果，见 §4.4 步骤 0、§4.7 纪律 3。
 
 ---
 
@@ -149,12 +153,15 @@ runRpaAction(key)                 // 未知键返回普通失败结果对象，�
 
 保留 M1 `runAction` 全部分支与路由校验，新增 `runOpenDialog(action, ctx)`，序列：
 
+0. **持久化闸门（store 侧，先于本执行器）**：confirmAction 先 `setActionState(message, 'running')`；openDialog 仅在返回 true（running 已落盘）时才进入下列步骤，返回 false 直接中止并按 §4.7 纪律 3 落 failed，执行器不会被调用；
 1. 路由规范化 → allowedPaths 命中 → 排除 404 兜底（复用现有校验，不新写第二套）；
 2. `router.push(path)`，`actionSeq` 作废校验同 M1；
 3. 若带 `tabKey`：先校验页签白名单 → `waitRpaAction('dispatch-result-tab')` → 执行切页签；
 4. `waitRpaAction(dialogKey, 5s)` 等待懒挂载完成；超时/作废返回 `{ ok:false, reason:'dialog-not-ready' }`，**静默不抛错**；
 5. `requiresPerm` 复核（`checkPermi` 必须传数组），无权限返回 `no-perm`；
 6. `runRpaAction(dialogKey)`（无参），成功后面板收起（沿用 M1 导航后收起的体验）。
+
+> navigate/highlight 路径不设闸门：store 同样先写 running，但 persist 返回 false 时仅 warn 并继续调用 `runAction`，刷新后的锁定不做承诺（§4.7 纪律 3）。
 
 ### 4.5 二次确认交互与终态锁定（禁止模态框套模态框）
 
@@ -176,10 +183,12 @@ runRpaAction(key)                 // 未知键返回普通失败结果对象，�
   - `interrupted` 纳入 `isActionFinished()` 锁定集合，但与四个 DB 终态严格区分：它只存在于前端 actionState，反馈 DTO 的 result 枚举不接受该值；
   - `awaiting-confirm` 不属于中断：用户尚未决策，恢复后仍可正常确认/取消（此时消息审计行已由 §5.3.4 保证提交，回执链路有效）。
 
-### 4.6 动作反馈上报：有界重试 + 待发队列，禁止静默丢弃
+### 4.6 动作反馈上报：有界重试 + 尽力而为的待发队列
+
+**功能定位（先于实现明确）**：动作回执按 §5.4 不是权威业务审计证据，本机制的目标是**提升运行诊断与行为统计的完整度**，不追求每条回执必达。因此采用浏览器侧轻量队列，接受标签页关闭、会话清理、容量溢出等场景下的少量丢失；不引入服务端可靠投递/本地数据库等重型设施。
 
 - [assistantClient.js](../../ruoyi-ui/src/ai/plugins/rpa/assistantClient.js) 新增 `postActionFeedback(payload)`：`isDemoMode()` 时直接 resolve 不发请求；真实模式走 axios `request()`（自动获得 baseURL/Bearer/错误处理）；
-- store 在用户确认/取消且执行落定后调用一次；**界面不阻塞、不弹错误**，但上报失败不等于丢弃（见下）；
+- store 在用户确认/取消且执行落定后调用一次；**界面不阻塞、不弹错误**，上报失败按下列策略尽力补偿，但不向用户承诺必达；
 - 反馈 payload 与前端终态 1:1：`{ messageId, sessionId, actionType, actionKey, confirmed, result, errorMsg }`，其中 `confirmed` 为布尔、`result` 取 §4.5 四值之一（取消路径 `confirmed:false, result:'cancelled'`；确认路径 `confirmed:true` + opened/no-perm/failed）；
 - 上报 payload 中的 `sessionId/messageId` 必须取自消息所属会话（见 §4.7 持久化加固）：**恢复后的历史动作携带它原来的 sessionId 与 SSE messageId**，不允许使用刷新后新生成的会话 ID；历史消息缺少 messageId（旧版本残留数据）时跳过反馈上报，不发关联不明的审计行；
 - payload 中的 `actionType/actionKey` 仅用于服务端交叉校验，**不作为落库事实源**——服务端以 `apms_assistant_log.action_json` 为准（校验链见 §5.3.2）；
@@ -190,15 +199,24 @@ runRpaAction(key)                 // 未知键返回普通失败结果对象，�
 | 响应 | 含义 | 客户端行为 |
 |---|---|---|
 | 200 / 幂等 200 | 已落库 | 结束 |
-| 400 | 校验永久失败（枚举/组合/动作不匹配） | **不重试**，记控制台 warn，避免无效请求刷屏 |
+| 400 | 校验永久失败（枚举/组合/动作不匹配） | **不重试**，记控制台 warn，避免无效请求刷屏；不进队列（重试无意义） |
 | 404 / 429 / 5xx / 网络异常 | 瞬时失败（含审计行提交晚于回执的竞态窗口、DB 切换、限流） | 有界重试：最多 3 次，退避 300ms → 1s → 3s（带 ±20% 抖动），总窗口约 4.3s |
-| 401 | 登录失效 | 不重试，走既有重新登录流程；回执进待发队列，重新登录后冲刷 |
+| 401 | 登录失效 | 不重试、**不入队**：401 会触发既有登出/重新登录链路，而登出必须清理会话数据（含本队列，见下），两者不能并存；该回执随会话结束自然放弃，控制台 warn 留痕 |
 
-- 3 次重试仍失败：写入 **sessionStorage 待发队列**（新键 `apms_assistant_pending_feedback`，与会话同 owner 校验、上限 10 条、FIFO 溢出丢弃最旧并 warn），**绝不静默丢弃**；
-- 冲刷时机：`initialize()` 会话恢复后、每次面板打开时；冲刷成功即出队，仍失败则保留在队首等下一次；
-- 待发队列与消息同生命周期：登出/401/进出 Demo 随 `clearAssistantSession()` 一并清理；
+**待发队列（best-effort，明确可丢失的边界）**：
+
+- 3 次重试仍失败（仅 404/429/5xx/网络异常类）：写入 sessionStorage 待发队列（新键 `apms_assistant_pending_feedback`，与会话同 owner 校验、上限 10 条、FIFO 溢出丢弃最旧并 console.warn）；
+- 冲刷时机：`initialize()` 会话恢复后、每次面板打开时；冲刷成功即出队，仍失败则保留在队首等下一次面板打开；
+- **生命周期与清理（消除 401 矛盾）**：队列归属当前账号会话，登出/401/进出 Demo 时随 `clearAssistantSession()` 一并清除，不跨账号、不跨登录态携带；因此 401 场景不存在「入队后重新登录冲刷」，入队只服务于同一登录态内的临时故障；
+- **已知丢失场景（接受，不做补偿）**：
+  1. 标签页/浏览器关闭或清理会话数据——sessionStorage 随会话销毁；
+  2. 队列超 10 条后 FIFO 溢出的最旧条目；
+  3. 401/登出时未投递的条目；
+  4. 存储不可用（隐私模式/配额耗尽）时连入队都失败，仅 warn；
+- 以上丢失只影响辅助统计完整度；权威操作证据始终是业务库与 `sys_oper_log`（§5.4），不因此形成合规缺口；
 - 待发队列的存取函数放在 [assistantSession.js](../../ruoyi-ui/src/ai/plugins/rpa/assistantSession.js)（叶子模块，可 Node 桩测），不新增文件；
-- `interrupted` 消息（§4.5）从不生成反馈 payload，因此不进待发队列——结果未知就不回执，这是可信边界（§5.4）的一部分。
+- `interrupted` 消息（§4.5）从不生成反馈 payload，因此不进待发队列——结果未知就不回执，这是可信边界（§5.4）的一部分；
+- **能力边界**：队列只解决「源审计行已存在、同一登录态内反馈传输暂时失败」；源行从未写入的场景由 §5.3.4 在动作下发前拦截（openDialog 抑制），队列不承担也无法补建 `apms_assistant_log`。
 
 ### 4.7 会话持久化加固（修复 M1 既有缺陷，本批前置必做）
 
@@ -229,7 +247,7 @@ runRpaAction(key)                 // 未知键返回普通失败结果对象，�
 
 落地规则：
 
-1. `saveAssistantSession(userId, sessionId, messages)` 签名增加 sessionId（全仓仅 store.persist 一个调用方，同步修改）；消息映射增加 `actionState` 与 `messageId`；
+1. `saveAssistantSession(userId, sessionId, messages)` 签名增加 sessionId（全仓仅 store.persist 一个调用方，同步修改），**返回值由 void 改为 boolean**（存储异常返回 false，不再静默吞掉）；消息映射增加 `actionState` 与 `messageId`；
 2. `loadAssistantSession(userId)` 返回形态由数组改为 `{ sessionId, messages }`（全仓仅 store.initialize 一个调用方）；owner 校验、30 条/32KB 上限、损坏丢弃策略不变；
 3. 兼容旧数据：payload 无 `sessionId` 字段时返回 `sessionId: null`，store 按 UUID v4 校验失败则保留新生成的会话 ID；消息缺 `actionState` 回落空态、缺 `messageId` 回落空串（此类消息只展示、不参与动作反馈）；
 4. `initialize()` 恢复时：还原 `sessionId`、逐条还原 `actionState` 与 `messageId`；**还原的 `running` 一律映射为内存态 `interrupted`（见 §4.5）**，锁定态消息直接渲染为禁用按钮，不经过任何重新执行路径；
@@ -243,7 +261,7 @@ M1 的 `persist()` 只在流结束/停止/异常时调用，动作执行路径�
 | actionState | 触发时机 | 持久化要求 |
 |---|---|---|
 | `awaiting-confirm` | 收到 action 事件、消息流 `done` 后 | 随消息完成的既有 persist 落盘（消息体含 action 与该状态） |
-| `running` | 用户确认后、调用执行器**之前** | **先置 running 并立即 persist，再执行**；保证刷新瞬间存储里一定是 running，恢复才能识别为 interrupted |
+| `running` | 用户确认后、调用执行器**之前** | **先置 running 并立即 persist，再执行**；persist 结果是 openDialog 的执行闸门（见纪律 3），保证正常情况下刷新瞬间存储里一定是 running，恢复才能识别为 interrupted |
 | `opened` | 执行器返回成功后 | 立即 persist，随后发起反馈上报 |
 | `cancelled` | 用户点取消后 | 立即 persist，随后发起反馈上报 |
 | `failed` | 执行器返回失败后 | 立即 persist，随后发起反馈上报 |
@@ -255,8 +273,12 @@ M1 的 `persist()` 只在流结束/停止/异常时调用，动作执行路径�
 
 1. 「先 persist 再执行/再上报」是硬顺序，禁止先跑异步动作再补写——刷新可能发生在两者之间；
 2. 每次转换只写当前消息所属会话，沿用 30 条/32KB 上限与 owner 校验，不新增存储通道（待发队列除外）；
-3. 反馈上报（§4.6）与状态持久化解耦：persist 失败（存储不可用）只记控制台 warn、不阻断动作执行与上报，但该场景下刷新保护失效，属浏览器环境异常而非逻辑缺陷；
-4. store 内集中一个 `setActionState(message, state)` 动作封装「赋值 + persist」，所有转换必须经过它，禁止业务分支直接改 `message.actionState`。
+3. **persist 失败按动作类型分级（评审修订 12，修正「只 warn 不阻断」与防重复承诺的矛盾）**：
+   - **openDialog（受控写动作）：running 落盘失败 = 禁止执行**。存储不可用时无法证明刷新后不会重复触发，因此执行器不得被调用；store 在内存把 actionState 置为 `failed`（errorMsg 记 `state-persist-unavailable`），面板内联提示「本地状态暂不可用，动作未执行，请恢复存储后重试」，并按 §4.6 上报 `confirmed=true, result='failed'`（网络仍可能正常，服务端审计链路不受影响；上报本身失败再走待发队列的 best-effort 规则）；
+   - **navigate/highlight（只读动作）：允许继续执行**。无写入副作用，重复导航不产生业务后果；persist 失败仅 console.warn，明确**不承诺刷新后的状态锁定**（刷新后可能回到空态/awaiting-confirm，用户可再次导航）；
+   - 终态（opened/cancelled/failed/no-perm/navigated/highlighted）写入失败不回滚已发生的动作：只要 running 闸门已通过，刷新后存储里的 running 会被恢复为 interrupted（锁定、不重放），防重复承诺仍然成立；
+4. store 内集中一个 `setActionState(message, state)` 动作封装「赋值 + persist」并**返回 persist 布尔结果**，所有转换必须经过它，禁止业务分支直接改 `message.actionState`；
+5. 配套签名调整：[assistantSession.js](../../ruoyi-ui/src/ai/plugins/rpa/assistantSession.js) 的 `saveAssistantSession()` 不再内部吞错返回 void，改为返回 boolean（捕获存储异常后返回 false 并 warn），使闸门判断成为可能；`clearAssistantSession()` 签名不变。
 
 ---
 
@@ -285,7 +307,7 @@ M1 的 `persist()` 只在流结束/停止/异常时调用，动作执行路径�
 ```sql
 CREATE TABLE IF NOT EXISTS apms_assistant_action_log (
   id           bigint       NOT NULL AUTO_INCREMENT COMMENT '主键',
-  session_id   varchar(64)  NOT NULL COMMENT '会话ID（取自服务端消息审计，非客户端入参）',
+  session_id   varchar(64)  NOT NULL COMMENT '会话关联标识：取自服务端已记录的原始消息，其原始值由客户端生成并经 UUID v4 校验，不作身份认证或权限依据',
   message_id   varchar(64)  NOT NULL COMMENT '关联 apms_assistant_log.message_id（不建硬外键）',
   user_id      bigint       NOT NULL COMMENT '用户ID（取自登录态）',
   user_name    varchar(64)  DEFAULT NULL COMMENT '用户名（取自登录态）',
@@ -310,6 +332,7 @@ CREATE TABLE IF NOT EXISTS apms_assistant_action_log (
 ```
 
 - 两个正交字段：`confirmed` 记录用户决策（确认/取消），`result` 记录执行终态（四值），查询审计时不会把「点击确认」误读为「操作成功」；
+- `session_id` 注释如实写明溯源：落库值复制自消息审计行，但其原始值由客户端生成、服务端只做 UUID v4 校验，不作鉴权依据（详见 §5.3.2 安全定位与 §5.4 要点 3）；
 - `chk_action_decision` 采用**完整合法组合枚举**而非单向蕴含：旧写法 `confirmed='1' OR result='cancelled'` 漏放了非法组合 `(1, cancelled)`；修订后四种合法组合（0,cancelled）/（1,opened）/（1,failed）/（1,no-perm）之外一律拒绝，与 §4.5 状态机、§5.3.2 步骤 1 的应用层校验三处同源；
 - `message_id` 唯一约束：当前协议一条助手消息最多携带一个动作（`AssistantReply` 单 action、SSE 单 action 事件），一条消息只允许一条回执，重复写入在数据库层被拒绝；
 - 不建硬外键：与现有审计表风格一致，避免消息审计清理/归档时产生外键约束冲突，关联完整性由应用校验保证。
@@ -342,7 +365,7 @@ PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 #### 5.3.2 反馈 DTO 与服务端校验链
 
-`AssistantActionFeedback` 入参（仅做传输与交叉校验，**不作为落库事实源**）：`messageId`（非空 ≤64）、`sessionId`（UUID v4）、`actionType`（非空 ≤32）、`actionKey`（非空 ≤64）、`confirmed`（布尔，必填）、`result`（枚举四值 `opened/cancelled/failed/no-perm`）、`errorMsg`（≤500，可选）。
+`AssistantActionFeedback` 入参（仅做传输与交叉校验，**不作为落库事实源**）：`messageId`（非空 ≤64）、`sessionId`（UUID v4 格式，客户端生成的会话关联标识）、`actionType`（非空 ≤32）、`actionKey`（非空 ≤64）、`confirmed`（布尔，必填）、`result`（枚举四值 `opened/cancelled/failed/no-perm`）、`errorMsg`（≤500，可选）。
 
 端点 `POST /apms/ai/rpa/action-feedback`（普通 JSON，同一 `@RequireAiPlugin("rpa")` 门控）按序执行，任一不过即拒绝、不写库：
 
@@ -357,12 +380,15 @@ PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 | 7 | 解析出的 type/dialogKey 与入参 actionType/actionKey 交叉比对一致 | 400 |
 | 8 | 幂等检查：该 messageId 已存在回执 → 直接返回成功，不二次插入、不更新 | 200（幂等） |
 
-校验通过后组装落库行，**事实源全部来自服务端**：
+校验通过后组装落库行，**事实源全部来自服务端已持有的数据**：
 
 - userId/userName ← `SecurityUtils.getLoginUser()`；
-- sessionId/actionJson/actionType/actionKey ← 步骤 3/6 查到的 `apms_assistant_log` 原始记录（action_json 原样存）；
+- actionJson/actionType/actionKey ← 步骤 3/6 查到的 `apms_assistant_log` 原始记录（action_json 原样存）；
+- sessionId ← 原始消息审计行中的 `session_id`（**而非直接采用入参值**）；注意溯源：该值最初由客户端生成、经 `AssistantServiceImpl.validate()` 做 UUID v4 格式校验后写入消息审计，本端点只做「入参 == 审计行」的一致性比对；
 - 仅 `confirmed`、`result`、`errorMsg` 取自客户端（confirmed 落库为 `'1'/'0'`），其中 confirmed/result 的合法组合已在步骤 1 与数据库 CHECK 双重约束；
 - 唯一索引作为第二道防线：并发重复提交触发 `DuplicateKeyException` 时捕获并按幂等成功返回，不向客户端报错。
+
+**sessionId 的安全定位（避免误读为鉴权依据）**：sessionId 是客户端生成的关联标识，服务端只校验格式、不赋予信任；本端点的安全不依赖它，真正依据是 ①服务端生成并唯一的 messageId、②登录态 userId 与消息归属校验（步骤 4）、③服务端 action_json 的动作交叉验证（步骤 6/7）。步骤 5 的 sessionId 一致性仅用于发现会话错配与异常客户端，不承担鉴权。
 
 `no-perm` 是独立终态，直接以 `result='no-perm', confirmed='1'` 落库，**不再降级混入 failed**；`dialog-not-ready`、处理器运行异常等其他失败以 `result='failed'` + errorMsg 记录原因。这些异常理论上不应出现（服务端已按权限 gated），出现即说明能力表过期或页面改版，便于审计发现。
 
@@ -406,27 +432,82 @@ key 推导与调用点：
 2. 两套 key 在 Redis 中天然隔离，窗口计数互不影响；Lua 脚本、`RedisTemplate`、429 异常类型全部复用，不新增基础设施；
 3. 先限流（校验链步骤 2）再查库，超限请求不触发任何 SQL。
 
-#### 5.3.4 SSE 审计时序重构：先落库，后发 done（竞态根因修复）
+#### 5.3.4 SSE 审计时序重构：先落库，后发动作与 done（竞态根因修复）
 
-**缺陷事实（已核验 [AssistantStreamService.java](../../ruoyi-ai/src/main/java/com/ruoyi/ai/plugin/rpa/stream/AssistantStreamService.java) 当前代码）**：成功路径顺序为 `send(done)` → `doneSent=true` → `finishOnce(SUCCESS)`（内含审计 insert）→ `emitter.complete()`。前端收到 done 且打字结束后即可点击动作，若反馈请求先于审计事务到达，§5.3.2 步骤 3 查无消息 → 404，回执永久丢失。错误路径则本就是「先 finishOnce(ERROR) 再 send(error)」，只有成功路径倒置。
+**缺陷事实（已核验 [AssistantStreamService.java](../../ruoyi-ai/src/main/java/com/ruoyi/ai/plugin/rpa/stream/AssistantStreamService.java) 当前代码）**：
 
-**修复：成功路径改为「终态 CAS + 审计 insert 提交 → 再发 done」**：
+1. 成功路径顺序为 `send(done)` → `doneSent=true` → `finishOnce(SUCCESS)`（内含审计 insert）→ `emitter.complete()`。前端收到 done 且打字结束后即可点击动作，若反馈请求先于审计事务到达，§5.3.2 步骤 3 查无消息 → 404，回执永久丢失；
+2. `finishOnce` 内的 insert 异常被 catch 后仅记日志，方法 void——即使改为返回 boolean，也只表达 CAS 归属，**不代表审计行真实落库**。若 openDialog 消息的审计 insert 失败，动作仍下发，反馈将永远 404；而 §4.6 待发队列只能存回执、无法补建缺失的源行，死局无法自愈。错误路径则本就是「先 finishOnce(ERROR) 再 send(error)」，只有成功路径倒置。
+
+**修复一：`finishOnce` 拆分两个事实，返回结果对象**
 
 ```java
-// 修订后的成功序列（meta/delta/action 发送顺序不变）
-boolean terminal = finishOnce(ctx, state, Terminal.SUCCESS, null);  // ① 先定终态并写审计
-send(emitter, "done", single("finishReason", "stop"));             // ② 审计提交后才发 done
+/** 终态处理结果：CAS 归属与审计持久化是两个独立事实，禁止合并为一个 boolean */
+static final class FinishResult {
+    final boolean terminalWon;     // 本次调用是否赢得终态 CAS
+    final boolean auditPersisted;  // 审计 insert 是否真实成功（terminalWon=false 时无意义，置 false）
+    // 静态工厂：won(persisted) / lost()
+}
+
+private FinishResult finishOnce(StreamContext ctx, AtomicReference<Terminal> state,
+                                Terminal next, String errorMsg) {
+    if (!state.compareAndSet(Terminal.PENDING, next)) {
+        return FinishResult.lost();
+    }
+    // …组装 row 不变…
+    boolean persisted = true;
+    try {
+        assistantLogMapper.insert(row);
+    } catch (Throwable e) {
+        persisted = false;
+        log.error("[assistant] audit insert failed, messageId={}", ctx.messageId, e);
+    }
+    return FinishResult.won(persisted);
+}
+```
+
+**修复二：成功路径按「动作是否依赖审计行」分级处理**
+
+```java
+send(emitter, "meta", meta(messageId));
+AssistantReply reply = assistantProvider.reply(request, principal);
+ctx.answer.set(reply.getAnswer());
+ctx.intent.set(reply.getIntent());
+if (reply.getAnswer() != null && !reply.getAnswer().isEmpty()) {
+    send(emitter, "delta", single("text", reply.getAnswer()));
+}
+AssistantAction action = reply.getAction();
+boolean openDialog = action != null && "openDialog".equals(action.getType());
+if (action != null) {
+    ctx.actionJson.set(JSON.toJSONString(action));
+}
+
+// 先定终态并写审计，拿到两个独立事实后再决定动作是否下发
+FinishResult fr = finishOnce(ctx, state, Terminal.SUCCESS, null);
+
+if (action != null && (!openDialog || fr.auditPersisted)) {
+    // navigate/highlight 无回执依赖，维持 M1 容错；openDialog 必须审计已落库才下发
+    send(emitter, "action", action);
+} else if (openDialog && !fr.auditPersisted) {
+    // 审计缺失：抑制受控动作，改发文字指引，前端无 action 事件即无按钮、无回执链路
+    send(emitter, "delta", single("text",
+        "\n（当前审计服务暂不可用，受控打开动作已暂停。你仍可按上述步骤手动进入页面操作，稍后再试即可恢复。）"));
+    log.warn("[assistant] openDialog suppressed due to audit failure, messageId={}", messageId);
+}
+
+send(emitter, "done", single("finishReason", "stop"));
 doneSent.set(true);
 emitter.complete();
 ```
 
-配套改动与正确性论证：
+配套规则与正确性论证：
 
-1. `finishOnce` 返回值由 void 改为 boolean（CAS 是否成功），仅表达终态归属，不改变「审计 insert 失败只记日志、不影响回答」的 M1 容错语义；
-2. **并发安全不变**：若客户端在 ①与②之间断开，`onCompletion` 因 `doneSent=false` 尝试 `finishOnce(ABORTED)`，CAS 已被 SUCCESS 占用而失败，不会产生第二条审计；delta/action 发送阶段断开仍照常落 ABORTED；
-3. **happens-before 成立**：done 与回执走同一条 TCP 连接的严格先后顺序——浏览器不可能在收到 done 之前发出反馈，而 done 发送时审计行已提交，正常时序下 §5.3.2 的 404 窗口被结构性消除；
-4. **审计 insert 本身失败的残余场景**（DB 故障）：回答仍正常发送（M1 容错不变），该消息的反馈会持续 404，由 §4.6 有界重试 + 待发队列兜住，不伪造成功、不静默丢弃；DB 恢复后若行确实从未写入，队列保留待人工排查，服务端日志已有 insert 异常堆栈；
-5. 心跳、SseEmitter 超时（180s）、CAS 终态机、`message_id` 唯一索引均不动；错误/超时路径的时序本来就正确，不改。
+1. **事件顺序调整为 meta → delta(s) → [action 或指引 delta] → done**：M1 前端本就把 action 事件缓存到打字结束后才渲染 chip，追加 delta 也走同一打字队列，顺序变化对前端无破坏；
+2. **分级容错**：普通问答与 navigate/highlight 保留 M1「审计失败不影响回答」的策略（无服务端回执依赖）；仅 openDialog 因反馈端点强依赖源行而被抑制——助手降级为 M1 式文字指引，用户仍可手动操作，能力收缩但不产生不可审计的动作；
+3. **抑制即无回执**：前端收不到 action 事件，消息上不存在按钮，因此不会产生反馈请求、不会进待发队列，从源头消除「404 死局」；待发队列的职责收敛为「源行已存在时反馈传输层的临时失败」，不再承担也无法承担源行补建；
+4. **并发安全不变**：若客户端在 finishOnce 与 done 之间断开，`onCompletion` 因 `doneSent=false` 尝试 `finishOnce(ABORTED)`，CAS 已被 SUCCESS 占用而 lost，不会产生第二条审计；
+5. **happens-before 成立**：能下发的 openDialog 动作，其审计行必先于 action/done 提交，同一条 TCP 连接上浏览器不可能在收到动作前发出反馈，正常时序的 404 窗口被结构性消除；
+6. 心跳、SseEmitter 超时（180s）、`message_id` 唯一索引、错误/超时路径均不动；错误路径不携带动作，`FinishResult.auditPersisted` 仅用于日志，不改变其事件序列。
 
 ### 5.4 审计可信边界（必须随表一起交付的语义约定）
 
@@ -441,13 +522,16 @@ emitter.complete();
 
 1. 客户端回执本质上可被持有合法会话的用户伪造——5.3.2 的校验能证明「这个动作确实下发给了这个用户」，不能证明 UI 真实完成；表注释与字段注释已写明「客户端回执」。
 2. M3 不自动提交任何写操作，所有真实业务写入（新建运动员、导入成绩等）仍由用户在弹窗内手动触发，其权威审计是业务接口既有的操作日志（`sys_oper_log`）与业务数据本身；合规追溯需两表 JOIN，以业务写入日志为准。
-3. `confirmed` 与 `result` 是两个维度：统计「用户确认次数」用 confirmed=1，统计「实际打开成功」必须用 result='opened'；禁止用确认数代替成功数，`no-perm/failed` 行同样 confirmed=1 但弹窗并未打开。
-4. 因此本批不新增任何「自动执行成功」口径的状态文案，前端状态只描述客户端本地结果，且终态字符串与库内 result 逐字一致。
-5. 前端 `interrupted`（执行中刷新）**不产生任何服务端记录**：结果未知即不回执，action_log 中没有也不应该有对应行；统计时该消息只在消息审计表中存在，不得按成功或失败推断。
+3. **字段溯源如实标注**：两表的 `session_id` 原始值都由客户端生成、服务端仅做 UUID v4 格式校验后保存，属于关联标识而非信任凭证；安全依据是服务端生成的 messageId、登录态 userId 归属校验与 action_json 交叉验证，审计解读不得把 sessionId 当作服务端签发的身份证据。
+4. `confirmed` 与 `result` 是两个维度：统计「用户确认次数」用 confirmed=1，统计「实际打开成功」必须用 result='opened'；禁止用确认数代替成功数，`no-perm/failed` 行同样 confirmed=1 但弹窗并未打开。
+5. 因此本批不新增任何「自动执行成功」口径的状态文案，前端状态只描述客户端本地结果，且终态字符串与库内 result 逐字一致。
+6. 前端 `interrupted`（执行中刷新）**不产生任何服务端记录**：结果未知即不回执，action_log 中没有也不应该有对应行；统计时该消息只在消息审计表中存在，不得按成功或失败推断。
+7. 审计 insert 失败时被抑制的 openDialog（§5.3.4）：消息审计表无该 messageId 行、action_log 也必然无行，前端只收到文字指引；两表 JOIN 不到回执是预期行为而非数据缺失。
+8. **待发队列是 best-effort 而非可靠投递**：sessionStorage 随标签页销毁、FIFO 溢出、401/登出清理、存储不可用都会导致回执缺失；action_log 允许少量缺行，统计口径需容忍。需要逐条可靠追溯动作的诉求不成立——权威证据在业务库与 sys_oper_log，本批不为此建设服务端消息可靠投递系统。
 
 ### 5.5 不做的后端改动
 
-- 心跳、SseEmitter 180s 超时、CAS 终态机、`apms_assistant_log` 表结构均不动（仅给其 Mapper 增加只读 `selectByMessageId`）；SSE 唯一改动是 §5.3.4 的成功路径时序（先审计后 done）与 `finishOnce` 返回 boolean，事件协议、帧格式、线程池不变；
+- 心跳、SseEmitter 180s 超时、CAS 终态机、`apms_assistant_log` 表结构均不动（仅给其 Mapper 增加只读 `selectByMessageId`）；SSE 唯一改动是 §5.3.4 的成功路径时序（先审计、按持久化结果决定是否下发 openDialog、最后 done）与 `finishOnce` 返回 `FinishResult`（terminalWon/auditPersisted 两事实），事件协议、帧格式、线程池不变；
 - 不新增权限点、不新增菜单；
 - provider 字段仍为 `pseudo`，meta.version 保持 `v1`（纯增量协议，无破坏）。
 
@@ -474,11 +558,13 @@ emitter.complete();
    - owner 不匹配仍丢弃整个会话；
    - **running 恢复映射**：存储中 actionState=running 的消息经 initialize 后在内存变为 interrupted、按钮锁定、无反馈 payload 产生、不自动重放；再次 persist 后存储落为 interrupted；
    - **写入时机**：以存储写入 spy 断言转换顺序——running 先于执行器调用落盘，四个终态/导航终态均在转换当次同步落盘，不存在「状态已变但存储未写」的窗口；
+   - **持久化闸门**：打桩让 sessionStorage.setItem 抛异常——openDialog 的 running persist 返回 false 时执行器零调用、消息落 failed 且产生 `result='failed'` 回执；navigate 同条件下仍执行（runAction 被调用）仅 warn；恢复 setItem 后 openDialog 可正常执行；
 6. **回执枚举一致性（纯函数桩测）**：四种合法组合（false+cancelled、true+opened、true+no-perm、true+failed）通过校验；`false+opened`、`true+cancelled` 等非法组合被拒；result 仅接受四值枚举；
 7. **反馈重试与待发队列（桩内挂内存版 sessionStorage + axios 打桩）**：
    - 400 不重试、404/429/5xx/网络错误按 300ms→1s→3s 重试至多 3 次（用假定时器快进，不真实等待）；
    - 重试耗尽后回执进入待发队列，面板重开/initialize 时冲刷成功出队；
-   - 队列上限 10 条 FIFO 溢出策略、owner 不匹配丢弃、登出清理；
+   - 队列上限 10 条 FIFO 溢出丢弃最旧并 warn、owner 不匹配丢弃、登出/401 清理（401 条目不入队）；
+   - 断言队列定位为 best-effort：代码中不存在「必达/绝不丢弃」语义，存储写失败路径只 warn 不抛；
    - demo 模式下反馈零网络且不产生待发条目。
 
 ### 6.3 验证门禁（不使用无头浏览器）
@@ -495,9 +581,11 @@ emitter.complete();
   6. 超限连打 → 429；额度隔离验收：连打反馈至 429 后，chat 接口仍可正常返回（两套 Redis key 互不占用），反之亦然；
   7. 无权限账号触发动作时回执落 `confirmed=1, result='no-perm'`（可通过收回权限点模拟），与 failed 行可区分；
   8. **竞态时序验收**：正常 chat 后立即（最快手速）确认动作，反馈首次请求即 200——可在 `apms_assistant_log` 与 `apms_assistant_action_log` 对照 create_time 验证审计行先于/同时于 done 到达；另用网络节流（Slow 3G）重复 5 轮不出现 404 落库失败；
-  9. 模拟瞬时 5xx（临时停服或打桩）后恢复：回执经重试或待发队列最终落库，无静默丢失；
-  10. **执行中刷新**：点「确认执行」后在 running 期间立即刷新，恢复后该动作显示「执行中断」且按钮锁定、不可重放；`apms_assistant_action_log` 无该 messageId 的回执行；再次刷新状态不变；
-  11. **写入时机抽查**：DevTools 中在 running/opened/cancelled 各转换断点检查 sessionStorage，确认每次转换当次已落盘，无滞后；
+  9. 模拟瞬时 5xx（临时停服或打桩）后恢复：回执经重试或待发队列在**同一登录态内**最终落库；同时验证 best-effort 边界——登出/401 时队列被清理且无报错、队列超 10 条溢出仅 warn；
+  10. **审计 insert 故障降级（打桩让 ApmsAssistantLogMapper.insert 抛异常）**：openDialog 意图的回答正常返回、**无 action 事件**（无确认按钮），尾部出现动作暂停指引；navigate 意图仍正常下发导航动作；恢复后新一轮 openDialog 恢复正常；action_log 中无故障期间 messageId 的任何行；
+  11. **执行中刷新**：点「确认执行」后在 running 期间立即刷新，恢复后该动作显示「执行中断」且按钮锁定、不可重放；`apms_assistant_action_log` 无该 messageId 的回执行；再次刷新状态不变；
+  12. **写入时机抽查**：DevTools 中在 running/opened/cancelled 各转换断点检查 sessionStorage，确认每次转换当次已落盘，无滞后；
+  13. **存储故障闸门（DevTools 用站点设置禁用存储或打桩配额溢出）**：openDialog 确认后不打开弹窗、面板提示动作未执行、当前会话内消息状态为 failed；navigate 仍可正常跳转；故障期间刷新会回到 awaiting-confirm（failed 同样无法落盘），此时重试是安全的——闸门保证过弹窗从未被打开；恢复存储后新一轮动作全程正常；
 - SQL 补丁执行验收（用户本人执行时）：
   1. 先跑版本守卫段，确认输出 `mysql >= 8.0.16, CHECK enforced` 与实际 `VERSION()`；
   2. 建表后查 `information_schema.CHECK_CONSTRAINTS`（WHERE constraint_schema=DATABASE() AND table_name='apms_assistant_action_log'）确认三条 CHECK 已注册；
@@ -518,7 +606,7 @@ emitter.complete();
 6. `web/RpaAssistantController.java`：新增 `/action-feedback` 端点，编排 §5.3.2 八步校验链
 7. `service/IAssistantService.java` + `impl/AssistantServiceImpl.java`：反馈 DTO 校验与 action_json 解析比对逻辑
 8. `ratelimit/AssistantRateLimiter.java`：新增 `check(namespace, userId, count, seconds)` 重载与 `NS_FEEDBACK` 常量；旧 `check(userId, count, seconds)` 保留并委托，chat 的 key 与行为不变
-9. `stream/AssistantStreamService.java`：成功路径改为先 `finishOnce(SUCCESS)` 落审计再发 done（§5.3.4）；`finishOnce` 返回 boolean；事件协议与其余编排不动
+9. `stream/AssistantStreamService.java`：`finishOnce` 返回 `FinishResult`（terminalWon/auditPersisted）；成功路径先审计，openDialog 仅在审计落库后下发、失败则抑制动作改发文字指引，navigate 维持容错；最后发 done（§5.3.4）；事件协议与其余编排不动
 10. `patches/patch-1.0-<时间戳>.sql`：版本守卫（PREPARE 哨兵表，<8.0.16 中止）+ 新表 DDL（完整组合枚举 CHECK 三条、uk_message_id 唯一约束，幂等，用户执行）
 
 **前端（12 项）**
@@ -526,8 +614,8 @@ emitter.complete();
 1. `src/ai/plugins/rpa/actionRegistry.js`（新）
 2. `src/ai/index.js`、`src/ai-stub/index.js`：透出注册 API，空桩同形
 3. `assistantActions.js`：`runOpenDialog` 序列、页签白名单、`isActionFinished()` 锁定集合（含 interrupted）与纯函数
-4. `assistantSession.js`：payload v2——持久化 sessionId/actionState/messageId，load 返回形态改 `{ sessionId, messages }`，兼容旧 payload；另增待发反馈队列（独立 storage 键、owner 校验、上限 10、FIFO）
-5. `assistantStore.js`：确认/取消/执行状态机（含终态守卫）、`setActionState()` 统一转换入口（赋值即 persist，running 先落盘后执行）、initialize 将 running 映射为 interrupted、反馈上报与待发队列冲刷
+4. `assistantSession.js`：payload v2——持久化 sessionId/actionState/messageId，load 返回形态改 `{ sessionId, messages }`，兼容旧 payload；`saveAssistantSession` 改返回 boolean；另增待发反馈队列（独立 storage 键、owner 校验、上限 10、FIFO）
+5. `assistantStore.js`：确认/取消/执行状态机（含终态守卫）、`setActionState()` 统一转换入口并返回 persist 结果（赋值即 persist，running 先落盘后执行；openDialog 落盘失败中止、navigate 放行）、initialize 将 running 映射为 interrupted、反馈上报与待发队列冲刷
 6. `AssistantMessage.vue`：内联确认条、锁定态按钮禁用与状态文案（含「执行中断」）
 7. `assistantClient.js`：`postActionFeedback`（demo 短路；缺 messageId 的历史消息跳过上报；400 不重试、404/429/5xx/网络错误有界退避重试 3 次）
 8. `assistantDemo.js`：新动作同构
@@ -541,7 +629,8 @@ emitter.complete();
 
 | 风险 | 对策 |
 |---|---|
-| **done 先于消息审计落库，回执 404 导致审计永久丢失（竞态）** | 根因修复：SSE 成功路径改为先 `finishOnce(SUCCESS)` 提交审计再发 done（§5.3.4），同一 TCP 连接的 happens-before 结构性消除窗口；兜底：客户端对 404/5xx 有界退避重试 3 次 + sessionStorage 待发队列，面板重开冲刷，绝不静默丢弃；CAS 保证时序调整不产生重复审计 |
+| **done 先于消息审计落库，回执 404 导致审计永久丢失（竞态）** | 根因修复：SSE 成功路径先 `finishOnce` 提交审计再发动作/done（§5.3.4），同一 TCP 连接的 happens-before 结构性消除窗口；兜底：客户端对 404/5xx 有界退避重试 3 次 + best-effort 待发队列覆盖同登录态临时故障；CAS 保证时序调整不产生重复审计 |
+| **审计 insert 被吞错仍下发 openDialog，回执必然永久 404（待发队列无法补建源行）** | `finishOnce` 拆分 terminalWon/auditPersisted 两事实；openDialog 仅在 auditPersisted=true 时下发，失败则抑制动作、改发文字指引，无按钮即无回执死局；navigate 无回执依赖，保留 M1 容错；§6.3 打桩验收 |
 | 懒挂载子页未注册导致找不到处理器 | `waitRpaAction` 5s 等待 + actionSeq 作废，超时静默降级，与 M1 锚点策略一致 |
 | standard 构建误打包 AI 代码 | 业务页只走 `@ai` 别名；空桩同形；build:standard 后 dist grep 自检 |
 | 组件重复实例/失效处理器 | onMounted 注册、onUnmounted 注销；键冲突 dev warn；执行前重新等待注册 |
@@ -559,8 +648,11 @@ emitter.complete();
 | 二次确认做成双层弹窗 | 强制面板内联确认条，禁止 ElMessageBox/新 dialog |
 | 刷新后动作终态丢失、可重复执行（M1 既有缺陷） | payload v2 持久化 sessionId/actionState/messageId；恢复即还原终态；store 入口终态守卫 + UI disabled 双保险；桩测覆盖往返 |
 | 状态转换与落盘之间存在刷新窗口，running 被误恢复成可执行态 | 每次转换经 `setActionState()` 同步 persist，running 先落盘后执行；initialize 将残留 running 映射为 interrupted：锁定、不重放、不冒充结果回执 |
+| persist 失败仍执行 openDialog，刷新后 awaiting-confirm 复活导致重复触发 | 分级闸门：openDialog 的 running 落盘失败即中止执行、落 failed 并回执，弹窗保证从未打开；navigate 只读无副作用，放行但不承诺刷新锁定；saveAssistantSession 返回 boolean 支撑闸门判断 |
 | interrupted 被误当成功/失败写入审计 | interrupted 仅前端内部态，不进 DB 枚举、不产生反馈、不入待发队列；§5.4 明确其无服务端记录 |
 | 反馈审计关联到刷新后的新会话 | 会话 ID 随存储还原，反馈取消息原属 sessionId/messageId；无 messageId 的旧消息跳过上报 |
+| 401 入队与登出清理互相矛盾 | 明确 401 不重试不入队：401 必然走登出清理，队列只在同一登录态内有效；§4.6 生命周期单一规则 |
+| sessionStorage 队列被误当可靠投递（关页/溢出/清数据丢回执） | 定位为 best-effort 辅助统计，§4.6 列明四类已知丢失且不补偿；§5.4 要点 8 声明 action_log 允许缺行，权威证据归业务库/sys_oper_log；不建设服务端可靠投递 |
 | 演示模式发真实请求 | feedback 与 chat/capabilities 同规则，isDemoMode 前置短路；桩测断言零网络 |
 | 弹窗层级被助手面板遮挡 | 成功执行即收起面板；两个目标弹窗均 append-to-body（实施时核验 ImportPreviewDialog） |
 | M4 协议返工 | 语义键稳定即未来工具名、处理器只打开不写入；模型层只替换 Provider，动作目录与执行器不动；入参 schema 留待第二批按真实消费者设计 |
