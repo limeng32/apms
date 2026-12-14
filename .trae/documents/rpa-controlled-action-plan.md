@@ -22,6 +22,7 @@
 > 12. 「persist 失败只 warn 不阻断」与防重复承诺矛盾：存储故障时 openDialog 仍执行，刷新后 awaiting-confirm 复活可重复触发。改为分级闸门——openDialog 的 running 落盘失败即中止（弹窗从未打开，可安全重试），navigate/highlight 只读放行；saveAssistantSession 改返回 boolean、setActionState 透传该结果，见 §4.4 步骤 0、§4.7 纪律 3。
 > 13. 单阶段 CAS 把「审计已插入」与「流已完成」混为一谈：SUCCESS 在发送前锁死，断连/超时后 DB 仍记 success，且 terminalWon 未被消费。重构为两阶段状态机（PENDING→PROCESSING→SUCCESS/ABORTED/ERROR）：processing 行 + CAS 闸门先行，终态按真实发送结果 updateStatus 收敛，terminalWon=false 必停；auditPersisted 改以 insert rows>0 判定；补丁幂等放宽 M1 CHECK 加入 processing，见 §5.3.4、§5.4 要点 9。
 > 14. JVM AtomicReference 与 MySQL 行状态仍非原子，存在三个 P1：DB 更新失败却 JVM 成功、回调夺权后继续发事件、补偿 insert 唯一键竞争。终稿改为「DB 条件更新（expected 状态、rows==1）唯一仲裁 + 每流 terminalLock 互斥 + 每事件 PROCESSING 检查点 + 重复键重读收敛 + 有限重试与监控告警」，并给出 I1/I2/I3 三条不变式，见 §5.3.4。
+> 15. 第 14 轮三 P1 复审：架构方向（DB 仲裁、锁、检查点、重复键收敛）确认成立，补齐两处落地缝隙——①阶段三收敛代码样例未捕获 Mapper 异常，异常会逃逸重试循环，与「异常锁外退避重试」文字矛盾，改为循环内显式 try/catch、保留 lastError，3 次重试耗尽才走 converge.fail 告警；②transitionTo 回调侧 DB 写原只有「仍异常→告警」单分支，补上与工作线程对称的 3 次锁外退避重试。另显式化检查点语义（在途单个文本事件可能送达，action/done 绝不越终态流出），并把 I1 精确化为 SUCCESS 严格 DB 先行、ERROR/ABORTED 可 JVM 先行但必须重试收敛的非对称规则，见 §5.3.4、§6.3 用例 11。
 
 ---
 
@@ -532,6 +533,7 @@ if (action != null && (!openDialog || auditPersisted)) {
 ```
 
 - onTimeout/onError 在两个事件之间获得锁、把状态翻到 ERROR/ABORTED 后，下一个检查点即失效，action/done 永远不会在终态已定后发出；
+- 检查点只约束「下一个事件」，不打断已在飞行中的单次 send：若回调恰在某次文本 delta 的 send 执行期间夺权，该 delta 可能已送达客户端，但 action 由下一检查点、done 由阶段三锁内仲裁分别兜底——终态（ERROR/ABORTED）之后不可能流出业务动作事件，文本碎片与终态不构成语义矛盾；
 - send 本身抛 IOException/IllegalStateException 由外层 catch 进入阶段三的 ABORTED 收敛。
 
 **阶段三：DB 条件更新仲裁终态，done 必须在仲裁成功后发送（修复 P1-1）**
@@ -540,18 +542,25 @@ if (action != null && (!openDialog || auditPersisted)) {
 
 ```java
 boolean dbSuccess = false;
+RuntimeException lastError = null;
 for (int attempt = 1; attempt <= 3 && !dbSuccess; attempt++) {
     terminalLock.lock();
     try {
         if (state.get() != Terminal.PROCESSING) {
             return;  // 回调已夺权终态，工作线程放弃收敛、不再发 done
         }
-        int n = assistantLogMapper.updateStatusIfCurrent(messageId, "processing", "success", null);
-        if (n == 1) {
-            dbSuccess = true;                      // DB 仲裁成功
-            state.set(Terminal.SUCCESS);          // JVM 跟随，不反过来主导
+        try {
+            // DB 条件更新是终态唯一仲裁：异常必须在循环内接住，绝不能逃逸出循环，
+            // 更不能在 rows!=1 时先行翻转 JVM 状态
+            int n = assistantLogMapper.updateStatusIfCurrent(messageId, "processing", "success", null);
+            if (n == 1) {
+                dbSuccess = true;                      // DB 仲裁成功
+                state.set(Terminal.SUCCESS);          // JVM 跟随，不反过来主导
+            }
+            // n==0：行已被他处改状态（理论上锁内不应发生），落入退避后下轮复查
+        } catch (RuntimeException dbEx) {
+            lastError = dbEx;                          // 连接抖动/死锁等：保持待收敛态，锁外退避重试
         }
-        // n==0：行已被他处改状态（理论上锁内不应发生）；异常：松开锁退避后重试
     } finally {
         terminalLock.unlock();
     }
@@ -559,9 +568,11 @@ for (int attempt = 1; attempt <= 3 && !dbSuccess; attempt++) {
 }
 
 if (!dbSuccess) {
-    // DB 持续不可收敛：不发 done、不置 doneSent；best-effort 发 error 事件，
-    // JVM 保持 PROCESSING 由 onTimeout/onCompletion 继续收敛；行留 processing 触发监控告警（配套规则 6）
-    log.error("[assistant] cannot converge to success, messageId={}", messageId);
+    // 3 次均 0 行或抛异常，DB 持续不可收敛：
+    // 1) 不发 done、不置 doneSent，best-effort 发 error 事件；
+    // 2) JVM 保持 PROCESSING，由 onTimeout/onCompletion 回调继续收敛；
+    // 3) 行留 processing，打监控点 assistant.audit.converge.fail（与回调侧同一指标），交识别 SQL 巡检（配套规则 7）
+    log.error("[assistant] cannot converge to success, messageId={}", messageId, lastError);
     safeSendError(emitter);
     return;
 }
@@ -595,11 +606,11 @@ catch (IOException | IllegalStateException e) {
 }
 ```
 
-收敛失败纪律：重试只覆盖瞬时连接抖动（3 次、50/200/500ms 锁外退避）；3 次仍失败则 `log.error` 打监控点（metric `assistant.audit.converge.fail`），不无限重试、不吞为成功、不伪造 done。
+收敛失败纪律（工作线程与 `transitionTo` 回调共用同一套）：重试只覆盖瞬时连接抖动与死锁（3 次、50/200/500ms 锁外退避，重试前重新获锁复查）；条件更新返回 0 行不视为异常但同样进入复查循环；3 次仍失败则 `log.error`（携带 lastError）并打监控点（metric `assistant.audit.converge.fail`），不无限重试、不吞为成功、不伪造 done。
 
 **回调侧统一入口 `transitionTo(target, errorMsg)`（替代原 finishOnce 的回调职责）**
 
-全程持有 `terminalLock`，与工作线程的检查点/收敛序列互斥：
+以 `terminalLock` 与工作线程的检查点/收敛序列互斥：CAS 与每次 DB 写都在锁内，仅重试退避在锁外（见步骤 5）：
 
 1. 锁内 CAS：`PENDING/PROCESSING -> target`，失败说明终态已定，直接返回（首个终态胜出，唯一记录）；
 2. 先尝试条件更新（覆盖 processing 行已存在的常态）：`updateStatusIfCurrent(messageId, 'processing', target, errorMsg)`，rows==1 即完成；
@@ -607,13 +618,13 @@ catch (IOException | IllegalStateException e) {
 4. **补偿 insert 撞 `DuplicateKeyException`（修复 P1-3）**：说明工作线程的 processing insert 已抢先提交。不重试盲插，改为 `selectByMessageId` 重读：
    - 行仍是 processing → 再执行一次 `updateStatusIfCurrent(processing -> target)`，rows==1 收敛完成；
    - 行已是终态 → 首个终态胜出，当前回调放弃，不覆盖；
-   - 仍异常 → log.error + 监控点，保留 processing 由识别 SQL 兜底；
-5. `onCompletion` 仍保留 `doneSent` 前置判断；`onTimeout→ERROR`、`onError/onCompletion→ABORTED` 的映射不变；
-6. 工作线程 catch Throwable（provider 等内部异常）走同一入口落 ERROR，再 best-effort 发 error 事件。
+5. **回调侧 DB 写异常同样有限重试（与工作线程对称，修复 P1-1 的回调路径）**：步骤 2/4 的条件 update、补偿 insert、重读遇到连接抖动/死锁等瞬时 RuntimeException 时，按 3 次、50/200/500ms **锁外退避**重试——重试前释放并重新获取 `terminalLock` 复查；JVM 终态 CAS 已在步骤 1 胜出，工作线程无法把状态翻回，重试期间它只会在检查点读到非 PROCESSING 而停发；3 次仍失败则 log.error + 监控点 `assistant.audit.converge.fail`，行保留 processing 由识别 SQL 兜底——此时 I3 已由 JVM 终态保证（不再发业务事件），残留行仅影响统计口径且可观测；
+6. `onCompletion` 仍保留 `doneSent` 前置判断；`onTimeout→ERROR`、`onError/onCompletion→ABORTED` 的映射不变；
+7. 工作线程 catch Throwable（provider 等内部异常）走同一入口落 ERROR，再 best-effort 发 error 事件。
 
 **不变式（可直接作为代码评审检查项）**：
 
-- I1：任何时刻 JVM 状态与「最近一次成功的条件更新」指向同一终态；JVM 不允许在 DB rows!=1 时自行进入 SUCCESS；
+- I1：终态仲裁方向不对称且无危险组合——SUCCESS 严格 DB 先行，JVM 只在条件更新 rows==1 后才允许进入；ERROR/ABORTED 允许 JVM 先行（保守止发），但 transitionTo 必须以有限重试把 DB 收敛到同一终态，重试耗尽则行留 processing 并打 `assistant.audit.converge.fail`。任何路径都不允许出现「JVM=SUCCESS 而 DB 非 success」；
 - I2：`uk_message_id` 保证一消息一行；所有写路径（insert/补偿 insert/条件 update）对重复键与 0 行都有显式分支，无吞异常；
 - I3：action/done 只在 JVM=PROCESSING 的检查点后、或 DB 已确认 success 的锁内发出；终态已定后不可能再发业务事件。
 
@@ -727,6 +738,7 @@ PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
       - **P1-1 收敛失败**：打桩让 `updateStatusIfCurrent` 连续抛异常 3 次——不发 done、JVM 不进 SUCCESS、监控点 `assistant.audit.converge.fail` 触发、行留 processing；恢复后下一轮消息正常；
       - **P1-2 检查点**：在 delta 与 action 之间人工触发 onTimeout（测试钩子）——DB 落 error，前端收不到 action/done；
       - **P1-3 补偿竞争**：并发调度「PENDING 断连回调」与「processing insert」重复 20 轮——每轮最终恰一行、状态为首个胜出终态，无 DuplicateKey 逃逸到外层、无 processing 残留；
+      - **回调侧重试对称**：打桩让 onTimeout 路径的 `updateStatusIfCurrent` 前两次抛瞬时 RuntimeException、第三次恢复——行最终为 error、无 processing 残留，`assistant.audit.converge.fail` 未计成功路径、重试期间工作线程无 action/done 流出；再打桩连续 3 次失败——JVM 已 ERROR、行留 processing、监控点 +1，识别 SQL 可查出；
   12. **执行中刷新**：点「确认执行」后在 running 期间立即刷新，恢复后该动作显示「执行中断」且按钮锁定、不可重放；`apms_assistant_action_log` 无该 messageId 的回执行；再次刷新状态不变；
   13. **写入时机抽查**：DevTools 中在 running/opened/cancelled 各转换断点检查 sessionStorage，确认每次转换当次已落盘，无滞后；
   14. **存储故障闸门（DevTools 用站点设置禁用存储或打桩配额溢出）**：openDialog 确认后不打开弹窗、面板提示动作未执行、当前会话内消息状态为 failed；navigate 仍可正常跳转；故障期间刷新会回到 awaiting-confirm（failed 同样无法落盘），此时重试是安全的——闸门保证过弹窗从未被打开；恢复存储后新一轮动作全程正常；
