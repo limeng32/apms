@@ -23,6 +23,7 @@
 > 13. 单阶段 CAS 把「审计已插入」与「流已完成」混为一谈：SUCCESS 在发送前锁死，断连/超时后 DB 仍记 success，且 terminalWon 未被消费。重构为两阶段状态机（PENDING→PROCESSING→SUCCESS/ABORTED/ERROR）：processing 行 + CAS 闸门先行，终态按真实发送结果 updateStatus 收敛，terminalWon=false 必停；auditPersisted 改以 insert rows>0 判定；补丁幂等放宽 M1 CHECK 加入 processing，见 §5.3.4、§5.4 要点 9。
 > 14. JVM AtomicReference 与 MySQL 行状态仍非原子，存在三个 P1：DB 更新失败却 JVM 成功、回调夺权后继续发事件、补偿 insert 唯一键竞争。终稿改为「DB 条件更新（expected 状态、rows==1）唯一仲裁 + 每流 terminalLock 互斥 + 每事件 PROCESSING 检查点 + 重复键重读收敛 + 有限重试与监控告警」，并给出 I1/I2/I3 三条不变式，见 §5.3.4。
 > 15. 第 14 轮三 P1 复审：架构方向（DB 仲裁、锁、检查点、重复键收敛）确认成立，补齐两处落地缝隙——①阶段三收敛代码样例未捕获 Mapper 异常，异常会逃逸重试循环，与「异常锁外退避重试」文字矛盾，改为循环内显式 try/catch、保留 lastError，3 次重试耗尽才走 converge.fail 告警；②transitionTo 回调侧 DB 写原只有「仍异常→告警」单分支，补上与工作线程对称的 3 次锁外退避重试。另显式化检查点语义（在途单个文本事件可能送达，action/done 绝不越终态流出），并把 I1 精确化为 SUCCESS 严格 DB 先行、ERROR/ABORTED 可 JVM 先行但必须重试收敛的非对称规则，见 §5.3.4、§6.3 用例 11。
+> 16. 阶段二 `alive()` 只锁状态检查、返回即释放，check 与 send 之间存在回调夺权窗口（终态已定后 action 仍可能发出，违反 I3）。改为 `sendIfAlive`：每事件的 PROCESSING 检查与单次 send 收进同一个 `terminalLock` 临界区，回调在 send 持锁期间只能阻塞、锁释放后才能翻终态；锁不跨事件、不跨退避持有，心跳不经此 helper；I3 升级为「终态后零业务事件（含 delta）流出」，§6.3 P1-2 增补持锁期间触发 onTimeout 的原子性验收，见 §5.3.4。
 
 ---
 
@@ -505,36 +506,39 @@ try {
 }
 ```
 
-**阶段二：带检查点的事件发送（修复 P1-2，回调夺权后立即停发）**
+**阶段二：检查与发送同临界区的原子事件发送（修复 P1-2，回调夺权后立即停发）**
 
-每个事件独立走「锁内检查 PROCESSING → 发送 → 释放」检查点，不把整段发送包在一把长锁里（避免心跳/回调长时间阻塞）：
+每个事件独立走一次 `sendIfAlive`：**状态检查与单次 send 在同一个 `terminalLock` 临界区内完成**，锁在 send 返回后才释放。锁从不跨事件、不跨退避 sleep 持有，因此不会退化为包住整条 SSE 流程的长锁：
 
 ```java
-// 检查点：返回 false 表示回调已取得终态控制权，工作线程必须立刻停止后续发送
-java.util.function.BooleanSupplier alive = () -> {
+// 原子「检查 + 单事件发送」：返回 false 表示回调已取得终态控制权，工作线程必须立刻停止后续发送
+boolean sendIfAlive(String event, Object payload) throws IOException {
     terminalLock.lock();
-    try { return state.get() == Terminal.PROCESSING; }
-    finally { terminalLock.unlock(); }
-};
-
-if (!alive.getAsBoolean()) return;
-send(emitter, "meta", meta(messageId));
-
-if (!alive.getAsBoolean()) return;
-send(emitter, "delta", single("text", reply.getAnswer()));
-
-if (!alive.getAsBoolean()) return;
-if (action != null && (!openDialog || auditPersisted)) {
-    send(emitter, "action", action);                 // 受控动作只在这里发出
-} else if (openDialog && !auditPersisted) {
-    send(emitter, "delta", single("text", "…受控打开动作已暂停，可手动进入页面操作…"));
+    try {
+        if (state.get() != Terminal.PROCESSING) {
+            return false;          // 终态已定，本事件及后续事件一律不发
+        }
+        send(emitter, event, payload);   // 持锁发送：回调无法在检查与发送之间插入
+        return true;
+    } finally {
+        terminalLock.unlock();
+    }
 }
-// done 移到阶段三 DB 成功收敛之后发送，见下
+
+if (!sendIfAlive("meta", meta(messageId))) return;
+if (!sendIfAlive("delta", single("text", reply.getAnswer()))) return;
+
+if (action != null && (!openDialog || auditPersisted)) {
+    if (!sendIfAlive("action", action)) return;     // 受控动作只在这里发出
+} else if (openDialog && !auditPersisted) {
+    if (!sendIfAlive("delta", single("text", "…受控打开动作已暂停，可手动进入页面操作…"))) return;
+}
+// done 移到阶段三 DB 成功收敛之后、同样持锁发送，见下
 ```
 
-- onTimeout/onError 在两个事件之间获得锁、把状态翻到 ERROR/ABORTED 后，下一个检查点即失效，action/done 永远不会在终态已定后发出；
-- 检查点只约束「下一个事件」，不打断已在飞行中的单次 send：若回调恰在某次文本 delta 的 send 执行期间夺权，该 delta 可能已送达客户端，但 action 由下一检查点、done 由阶段三锁内仲裁分别兜底——终态（ERROR/ABORTED）之后不可能流出业务动作事件，文本碎片与终态不构成语义矛盾；
-- send 本身抛 IOException/IllegalStateException 由外层 catch 进入阶段三的 ABORTED 收敛。
+- 旧写法 `alive()` 只锁检查、返回即释放，check 与 send 之间存在窗口：回调可在该窗口夺锁定 ERROR，工作线程仍把 action 发出，违反 I3。`sendIfAlive` 把两者收进同一临界区后，回调在 send 持锁期间只能阻塞等待，**状态翻转最早发生在本次 send 返回之后**——所以任何已发出的事件在发出瞬间状态必为 PROCESSING（合法），终态（ERROR/ABORTED）确定后零事件流出，含文本 delta；
+- 持锁范围仅一次 SSE 事件写入，阻塞回调的时间上界就是单次 send 耗时；心跳不是业务事件，维持既有发送路径、不经此 helper，不会因锁竞争受影响；
+- send 本身抛 IOException/IllegalStateException 时 `finally` 先释放锁，异常再由外层 catch 进入阶段三的 ABORTED 收敛，无锁泄漏。
 
 **阶段三：DB 条件更新仲裁终态，done 必须在仲裁成功后发送（修复 P1-1）**
 
@@ -610,7 +614,7 @@ catch (IOException | IllegalStateException e) {
 
 **回调侧统一入口 `transitionTo(target, errorMsg)`（替代原 finishOnce 的回调职责）**
 
-以 `terminalLock` 与工作线程的检查点/收敛序列互斥：CAS 与每次 DB 写都在锁内，仅重试退避在锁外（见步骤 5）：
+以 `terminalLock` 与工作线程的 `sendIfAlive` 原子发送/收敛序列互斥：CAS 与每次 DB 写都在锁内，仅重试退避在锁外（见步骤 5）：
 
 1. 锁内 CAS：`PENDING/PROCESSING -> target`，失败说明终态已定，直接返回（首个终态胜出，唯一记录）；
 2. 先尝试条件更新（覆盖 processing 行已存在的常态）：`updateStatusIfCurrent(messageId, 'processing', target, errorMsg)`，rows==1 即完成；
@@ -618,7 +622,7 @@ catch (IOException | IllegalStateException e) {
 4. **补偿 insert 撞 `DuplicateKeyException`（修复 P1-3）**：说明工作线程的 processing insert 已抢先提交。不重试盲插，改为 `selectByMessageId` 重读：
    - 行仍是 processing → 再执行一次 `updateStatusIfCurrent(processing -> target)`，rows==1 收敛完成；
    - 行已是终态 → 首个终态胜出，当前回调放弃，不覆盖；
-5. **回调侧 DB 写异常同样有限重试（与工作线程对称，修复 P1-1 的回调路径）**：步骤 2/4 的条件 update、补偿 insert、重读遇到连接抖动/死锁等瞬时 RuntimeException 时，按 3 次、50/200/500ms **锁外退避**重试——重试前释放并重新获取 `terminalLock` 复查；JVM 终态 CAS 已在步骤 1 胜出，工作线程无法把状态翻回，重试期间它只会在检查点读到非 PROCESSING 而停发；3 次仍失败则 log.error + 监控点 `assistant.audit.converge.fail`，行保留 processing 由识别 SQL 兜底——此时 I3 已由 JVM 终态保证（不再发业务事件），残留行仅影响统计口径且可观测；
+5. **回调侧 DB 写异常同样有限重试（与工作线程对称，修复 P1-1 的回调路径）**：步骤 2/4 的条件 update、补偿 insert、重读遇到连接抖动/死锁等瞬时 RuntimeException 时，按 3 次、50/200/500ms **锁外退避**重试——重试前释放并重新获取 `terminalLock` 复查；JVM 终态 CAS 已在步骤 1 胜出，工作线程无法把状态翻回，重试期间它只会在 `sendIfAlive` 锁内检查时读到非 PROCESSING 而停发；3 次仍失败则 log.error + 监控点 `assistant.audit.converge.fail`，行保留 processing 由识别 SQL 兜底——此时 I3 已由 JVM 终态保证（不再发业务事件），残留行仅影响统计口径且可观测；
 6. `onCompletion` 仍保留 `doneSent` 前置判断；`onTimeout→ERROR`、`onError/onCompletion→ABORTED` 的映射不变；
 7. 工作线程 catch Throwable（provider 等内部异常）走同一入口落 ERROR，再 best-effort 发 error 事件。
 
@@ -626,12 +630,12 @@ catch (IOException | IllegalStateException e) {
 
 - I1：终态仲裁方向不对称且无危险组合——SUCCESS 严格 DB 先行，JVM 只在条件更新 rows==1 后才允许进入；ERROR/ABORTED 允许 JVM 先行（保守止发），但 transitionTo 必须以有限重试把 DB 收敛到同一终态，重试耗尽则行留 processing 并打 `assistant.audit.converge.fail`。任何路径都不允许出现「JVM=SUCCESS 而 DB 非 success」；
 - I2：`uk_message_id` 保证一消息一行；所有写路径（insert/补偿 insert/条件 update）对重复键与 0 行都有显式分支，无吞异常；
-- I3：action/done 只在 JVM=PROCESSING 的检查点后、或 DB 已确认 success 的锁内发出；终态已定后不可能再发业务事件。
+- I3：每个业务事件的「状态检查 + send」在同一把 `terminalLock` 临界区内完成（done 为 DB 确认 success 后的锁内发送），不存在检查通过后、发送前被回调夺权的窗口；终态已定后不可能再发任何业务事件（含文本 delta）。
 
 配套规则与正确性论证：
 
 1. **DB 是终态唯一仲裁者**：SUCCESS 必须由 `processing->success` 条件更新 rows==1 证明，修复 P1-1；更新失败走有限重试与告警，绝不 JVM 单方面宣布成功；
-2. **检查点 + 锁互斥**：回调夺权后工作线程在下一个事件前必然发现状态已变并停发，action/done 不会在 ERROR/ABORTED 后流出，修复 P1-2；
+2. **检查与发送原子化 + 锁互斥**：每事件的状态检查与 send 在同一临界区，回调夺权最早只能在本次 send 返回、锁释放后发生；工作线程在下一事件的锁内检查必然发现状态已变并停发，ERROR/ABORTED 后零业务事件流出，修复 P1-2；
 3. **补偿流程可收敛**：重复键重读 + 条件更新，保证唯一一行的最终 status 是首个胜出的终态，修复 P1-3；
 4. **auditPersisted 以 rows>0 判定**：insert 异常或 0 行都视为未持久化，openDialog 抑制逻辑不建立在「无异常」的弱判定上；
 5. **happens-before 仍成立且更强**：能下发的 openDialog，其 processing 行已提交；反馈校验链（§5.3.2）只校验行存在/归属/session/action_json、不依赖 status，processing 窗口内到达的反馈仍正确；done 发出时行必已 success；
@@ -736,7 +740,7 @@ PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
       - 触发 180s 超时：行最终为 error（TIMEOUT），工作线程不再补发 action/done（查访问日志无后续事件）；
       - 模拟 JVM 中断后重放：手工把一行留置 processing，用识别 SQL 可查出；重跑补丁 CHECK 放宽语句幂等无副作用；
       - **P1-1 收敛失败**：打桩让 `updateStatusIfCurrent` 连续抛异常 3 次——不发 done、JVM 不进 SUCCESS、监控点 `assistant.audit.converge.fail` 触发、行留 processing；恢复后下一轮消息正常；
-      - **P1-2 检查点**：在 delta 与 action 之间人工触发 onTimeout（测试钩子）——DB 落 error，前端收不到 action/done；
+      - **P1-2 检查点**：在 delta 与 action 之间人工触发 onTimeout（测试钩子）——DB 落 error，前端收不到 action/done；另在某次 send 持锁期间触发 onTimeout——回调阻塞至该 send 返回后才翻 ERROR，该事件发出瞬间状态仍为 processing，其后零事件（含 delta）流出，验证检查与发送的原子性；
       - **P1-3 补偿竞争**：并发调度「PENDING 断连回调」与「processing insert」重复 20 轮——每轮最终恰一行、状态为首个胜出终态，无 DuplicateKey 逃逸到外层、无 processing 残留；
       - **回调侧重试对称**：打桩让 onTimeout 路径的 `updateStatusIfCurrent` 前两次抛瞬时 RuntimeException、第三次恢复——行最终为 error、无 processing 残留，`assistant.audit.converge.fail` 未计成功路径、重试期间工作线程无 action/done 流出；再打桩连续 3 次失败——JVM 已 ERROR、行留 processing、监控点 +1，识别 SQL 可查出；
   12. **执行中刷新**：点「确认执行」后在 running 期间立即刷新，恢复后该动作显示「执行中断」且按钮锁定、不可重放；`apms_assistant_action_log` 无该 messageId 的回执行；再次刷新状态不变；
@@ -788,7 +792,7 @@ PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 |---|---|
 | **done 先于消息审计落库，回执 404 导致审计永久丢失（竞态）** | 两阶段状态机：processing 行先于事件发送（§5.3.4），同一 TCP 连接 happens-before 结构性消除窗口；客户端 best-effort 重试 + 待发队列覆盖同登录态临时故障 |
 | **SUCCESS 在发送完成前被 CAS 锁死，断连/超时后 DB 仍记 success；terminalWon 被忽略** | DB 条件更新 `WHERE status=expected` 成为唯一终态仲裁，rows==1 才允许 JVM 进 SUCCESS、才发 done；失败有限重试并打 `assistant.audit.converge.fail`，不伪造成功（§5.3.4 不变式 I1） |
-| 回调夺权后工作线程继续发 action/done | 每流一把 terminalLock + 每事件发送前 PROCESSING 检查点；回调锁内定终态后，下一检查点立即停发（不变式 I3） |
+| 回调夺权后工作线程继续发 action/done | 每流一把 terminalLock，每事件的 PROCESSING 检查与单次 send 在同一临界区（`sendIfAlive`），回调在 send 持锁期间只能等待、锁释放后才能翻终态；终态后零业务事件流出（不变式 I3） |
 | 补偿 insert 撞 uk_message_id，终态无人收敛 | 捕获 DuplicateKey 后重读：processing 则条件更新到目标终态，已终态则首个胜出放弃；20 轮并发验收保证恰一行（不变式 I2） |
 | JVM 崩溃留下 processing 残留行 | 不自动清理（避免误杀存活请求）；区分两类来源（崩溃/收敛失败告警），提供 10 分钟阈值识别 SQL；统计口径排除 processing（§5.4 要点 9） |
 | 懒挂载子页未注册导致找不到处理器 | `waitRpaAction` 5s 等待 + actionSeq 作废，超时静默降级，与 M1 锚点策略一致 |
