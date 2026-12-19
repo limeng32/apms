@@ -5,7 +5,7 @@ import java.util.Date;
 /**
  * RPA 助手审计日志 apms_assistant_log
  *
- * <p>每轮问答一条；status 只能是 success / error / aborted。
+ * <p>每轮问答一条；status 为 processing（流尚未收敛）/ success / error / aborted。
  */
 public class ApmsAssistantLog
 {

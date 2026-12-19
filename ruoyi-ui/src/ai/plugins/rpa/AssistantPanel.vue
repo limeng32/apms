@@ -37,7 +37,8 @@
                       @click="sendSuggestion(s)">{{ s }}</button>
             </div>
           </div>
-          <AssistantMessage v-for="m in store.messages" :key="m.id" :message="m" @action="onAction" />
+          <AssistantMessage v-for="m in store.messages" :key="m.id" :message="m"
+                            @action="onAction" @cancel="onCancel" />
           <!-- 对话开始后仍可一键选择默认问题：紧凑横条置于消息末尾，随滚动区一起浏览 -->
           <div v-if="store.messages.length" class="as-suggest-bar">
             <div class="as-suggest-label">推荐问题</div>
@@ -110,7 +111,11 @@ function sendSuggestion(text) {
 }
 
 function onAction(message) {
-  store.executeAction(message)
+  store.onActionClick(message)
+}
+
+function onCancel(message) {
+  store.cancelAction(message)
 }
 
 /**

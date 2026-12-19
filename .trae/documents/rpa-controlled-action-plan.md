@@ -1,8 +1,8 @@
 # RPA 助手 M3 · 受控动作（第一批）实施计划
 
 > 文档类别：实施方案
-> 决策状态：已确认（范围三决策已于 2026-12-13 拍板，详细设计待评审）
-> 实现状态：未开始
+> 决策状态：已确认（范围三决策已于 2026-12-13 拍板，详细设计经 16 轮评审闭环）
+> 实现状态：前后端代码已完成；开发库 `apms-dev` 补丁已于 2026-12-19 由用户执行并核对表结构/CHECK 通过；29 项 Node 桩测通过。2026-12-19 已在本地 `APP_EDITION=ai` 后端 + `dev:ai` 前端完成真实登录态主链路、权限回退/no-perm、跨用户 404 服务探针与跨账号在途隔离验收，修复 SSE ASYNC 认证、Vue 响应式代理、跨账号回执三个缺陷，见修订 21–23 与 §6.4；真实专岗账号登录矩阵、Mapper 故障注入与并发时序专项仍待执行
 > 适用范围：ruoyi-ai 的 rpa 插件（仅 apms-ai 线装配）、ruoyi-ui 双构建（standard 走空桩）
 > 依据：[rpa_assistant_plan.md](./rpa_assistant_plan.md) §1.5/§3.3/§5.5.6/§11、[edition_split_plan.md](./edition_split_plan.md) §3.6
 > 替代关系：本文是 rpa_assistant_plan.md 中 M3 里程碑的第一批落地设计；M1 协议与前端执行器保持兼容，不替代原文档
@@ -24,6 +24,15 @@
 > 14. JVM AtomicReference 与 MySQL 行状态仍非原子，存在三个 P1：DB 更新失败却 JVM 成功、回调夺权后继续发事件、补偿 insert 唯一键竞争。终稿改为「DB 条件更新（expected 状态、rows==1）唯一仲裁 + 每流 terminalLock 互斥 + 每事件 PROCESSING 检查点 + 重复键重读收敛 + 有限重试与监控告警」，并给出 I1/I2/I3 三条不变式，见 §5.3.4。
 > 15. 第 14 轮三 P1 复审：架构方向（DB 仲裁、锁、检查点、重复键收敛）确认成立，补齐两处落地缝隙——①阶段三收敛代码样例未捕获 Mapper 异常，异常会逃逸重试循环，与「异常锁外退避重试」文字矛盾，改为循环内显式 try/catch、保留 lastError，3 次重试耗尽才走 converge.fail 告警；②transitionTo 回调侧 DB 写原只有「仍异常→告警」单分支，补上与工作线程对称的 3 次锁外退避重试。另显式化检查点语义（在途单个文本事件可能送达，action/done 绝不越终态流出），并把 I1 精确化为 SUCCESS 严格 DB 先行、ERROR/ABORTED 可 JVM 先行但必须重试收敛的非对称规则，见 §5.3.4、§6.3 用例 11。
 > 16. 阶段二 `alive()` 只锁状态检查、返回即释放，check 与 send 之间存在回调夺权窗口（终态已定后 action 仍可能发出，违反 I3）。改为 `sendIfAlive`：每事件的 PROCESSING 检查与单次 send 收进同一个 `terminalLock` 临界区，回调在 send 持锁期间只能阻塞、锁释放后才能翻终态；锁不跨事件、不跨退避持有，心跳不经此 helper；I3 升级为「终态后零业务事件（含 delta）流出」，§6.3 P1-2 增补持锁期间触发 onTimeout 的原子性验收，见 §5.3.4。
+>
+> 实现期补充（2026-12-19，不改变已确认决策）：
+> 17. **navigate/纯问答维持 M1 容错**：success 条件更新 3 次仍失败时，仅 openDialog 走「不发 done + AUDIT_UNAVAILABLE + 关闭流」；navigate/纯问答仍发 done，随后显式 `transitionTo(ABORTED, audit-success-unavailable)` 收敛（doneSent=true 后 onCompletion 会跳过，不能依赖回调）；若 DB 实际已 success，processing->aborted 条件更新 0 行不覆盖。与 §5.3.4 第 7 条「navigate 维持容错」一致。
+> 18. **反馈队列并发边界**：store 增加 `feedbackFlushing` 重入锁与 `feedbackEpoch` 会话纪元——reset/登出/切号递增纪元，在途重试在下一次尝试前与入队前检查纪元，冲刷循环与回写前同样检查；401 立即终止冲刷且不把旧快照写回（request 拦截器已清队列）；冲刷按 `messageId+queuedAt` 精确移除已处理项，避免覆盖冲刷期间新入队条目。另明确：仅「清空对话/token 变化」保留待发队列，登出/401/Demo 切换才清空。
+> 19. SQL 字典修正：`information_schema.CHECK_CONSTRAINTS` 无 `TABLE_NAME` 列，放宽 `chk_assistant_status` 的存在性查询必须 JOIN `TABLE_CONSTRAINTS`；补丁时间戳 `patch-1.0-261219094343.sql`。
+> 20. superseded（被更新动作取代）不再提前返回而把状态留在 running：同样落 `failed` + errorMsg 并正常回执（仅 openDialog），避免按钮永久「执行中」。
+> 21. **真实 SSE 验收发现 ASYNC 分派认证丢失**：`JwtAuthenticationTokenFilter` 继承 `OncePerRequestFilter` 默认跳过 ASYNC 分派；无 session 模式下 SecurityContext 不跨分派保留，`emitter.complete()` 后的 asyncDispatch 被 AuthorizationFilter 以匿名拒绝（响应已提交，日志重复 Access Denied），客户端表现为 done 已收到但连接不关闭/`network error`。重写 `shouldNotFilterAsyncDispatch()` 返回 `false`，让 ASYNC 分派重新解析 JWT；未放行任何匿名路径。修复后原始 SSE 576ms 内完整收到 `meta/delta/action/done`、正常 EOF，安全异常为 0。该修复位于 `ruoyi-framework`，适用于全部 SSE/异步控制器。
+> 22. **真实 UI 验收发现 action 非响应式写入**：`send()` 将 `freshMessage()` 原始对象 push 进 Pinia 数组后继续修改该 raw 对象，action/actionState 不触发依赖更新；正文因打字机定时器持续刷新而正常，动作区却因 `showAction` computed 不失效而不渲染（持久化 JSON 正常）。改为 push 后从数组取回 reactive proxy，SSE/异常路径统一使用代理。新增 effect 级回归测试：action 到达时 actionState/action.type 必须立即触发订阅。
+> 23. **跨账号在途动作回执隔离（低权限 404 排查结论）**：低权限本人并不是 404——规则引擎对无按钮权限正确回退 `navigate`，执行器权限撤销时落 `no-perm` 且回执成功；他人/不存在 messageId 的 404 是防探测契约，不得改为成功/403。排查发现真实缝隙：A 用户动作 `await runAction()` 期间切到 B，`resetSession()` 后旧流程仍可能以 B 的 token 上报 A 的 messageId，从而稳定得到 404，甚至进入 B 的待发队列。修复为动作入口捕获 `userId`，await 返回后用户已变化则不回填新会话、不回执；确认、取消、navigate、running 落盘失败四个路径均覆盖；`reportFeedback` 增加可选 expectedUserId 守卫。**同账号清空会话**仅 epoch 变化、userId 不变，仍允许一次性审计上报，重试继续受 epoch 约束。新增 4 项回归（在途确认/取消与落盘失败/同账号清空/no-perm 契约），共 29 项桩测。
 
 ---
 
@@ -753,11 +762,32 @@ PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
   4. 查 `apms_assistant_log` 的 `chk_assistant_status` 的 CHECK_CLAUSE 已含 `processing`；手工插一条 status=processing 的行成功、插 status=unknown 被拒，验证后清理；重跑整个补丁确认两段 ALTER/建表均幂等跳过；
 - 页面视觉与真机交互由用户在浏览器自行验收（含 H5 底部面板内联确认条、弹窗 append-to-body 层级）。
 
+### 6.4 2026-12-19 已执行的运行态验收
+
+环境：本地 MySQL 8.0.46 / Redis 7.2.5 健康；后端 `APP_EDITION=ai` + 最新 `apms.jar`（8080，管理端口 8081），前端 `npm run dev:ai`（5173）；真实登录用户 `super`（userId=100）。未连接/查询数据库，审计写入以 MyBatis 日志和接口响应为证据。
+
+| 用例 | 结果与证据 |
+|---|---|
+| AI 门控 | `/apms/ai/features` 返回 `edition=ai`、`rpa.enabled=true`；8081 健康检查 `components.ai.details.edition=ai`、plugins=`rpa`。standard 后端下同接口为 No static resource、助手隐藏，确认验收必须双 AI 启动 |
+| SSE 正常完成 | 原始 fetch 流依次收到 `meta/delta/action/done`，576ms 正常 EOF、`readError=null`；审计 `processing` insert=1、`processing->success` update=1；修复后 ASYNC Access Denied=0 |
+| 新增运动员取消 | 确认条文案「确认后为你打开弹窗，不会自动提交」；点击取消后显示「已取消」，本地 `actionState=cancelled`，服务端真实 insert 回执（`confirmed=0/result=cancelled`），无待发队列 |
+| 新增运动员确认 | 点击确认后仅打开「新建运动员档案」空表单（姓名/性别/出生日期/主属队伍等），无 prefill、无提交；状态 `opened`，真实回执 insert，无待发队列 |
+| 测试结果批量导入 | 「怎么导入测试成绩」确认后 URL 为 `/testings/dispatch?tab=result`，打开「测试成绩批量导入」弹窗；需手选关联任务、仅上传 xlsx，未上传/解析/提交；状态 `opened`，`action_key=result-import-dialog`，真实回执 insert |
+| 刷新终态恢复 | 重载后历史动作显示「已打开」且按钮 disabled，不重复执行；另一 running 快照刷新后显示「执行中断」且 disabled、不重放、无新回执（存储保留 running 直到下一次 persist 为既定行为） |
+| 存储故障闸门 | 仅对 `apms_assistant_session` 注入 `setItem` 配额异常后确认：执行器零调用、无可见业务弹窗，状态 `failed` + `actionError=state-persist-unavailable`，显示本地状态不可用提示；恢复原型后无残留影响 |
+| 回执幂等/校验 | 已存在的 cancelled/opened 重放均 200；`true+cancelled`、错误 sessionId、错误 actionKey、非法 sessionId、缺 confirmed 均 400；不存在 messageId 为 404「消息不存在」。日志确认前三者先查源消息且未产生第二次 insert |
+| 限流与额度隔离 | 使用随机不存在 messageId 探测：前 60 次均 404（不产生回执行），第 61 次 429；随后 chat 仍 200 且完整收到 `meta/done`，证明 `assistant:feedback` 与 `assistant` 两套计数独立。探测后需等 60s 窗口恢复，不影响 chat |
+| 权限回退与 no-perm | Java 规则探针：`athlete:add`/`testResult:add` 缺失时两意图均回退 `navigate`，无 allowedPath 时不下发动作；真实页面在确认前临时移除当前用户 `athlete:add`，点击确认后零弹窗、`actionState=no-perm`、持久化一致、后端回执 insert 成功且队列无残留。普通取消复测亦成功 insert |
+| 跨用户 404 契约 | `OwnershipProbe` 以 `userId=103` 访问 `userId=100` 的源消息：真实 `AssistantServiceImpl` 在动作表查询前抛 `404 消息不存在`，无 insert；与“消息不存在”不可区分。跨账号在途动作误报缝隙已修复，见修订 23 |
+| 自动化回归 | `node .trae/demo-tests/assistant.mjs`：29 项通过（reactive effect、跨账号在途确认/取消/落盘失败、同账号清空审计、no-perm 契约）；`npm run build:ai`、`npm run build:standard` 成功，standard 产物对 `apms/ai/rpa`、`action-feedback`、两 dialogKey 零命中；`mvn clean package -DskipTests` 成功；`git diff --check` 与文档命名校验通过 |
+
+**尚未覆盖**：使用真实专岗账号（medic/tester/coach）完成登录的端到端权限矩阵——本轮仅用权限快照、当前账号权限撤销与服务层跨用户探针替代，未获取/猜测专岗密码，也未修改账号角色；§6.3-8 慢网 5 轮；§6.3-9 瞬时 5xx 后真实重试/队列落库；§6.3-10/11 的 Mapper 故障注入、onTimeout/断连/补偿 insert 20 轮并发、收敛失败告警等专项；§6.3 SQL 负向 CHECK 探针（用户已核对定义与表结构，但未执行非法插入）；H5/真机视觉。上述专项需要测试钩子、可控异常或第二个低权限账号，不能由普通页面点击替代，故不得标记为全部验收完成。
+
 ---
 
 ## 七、文件变更清单
 
-**后端（ruoyi-ai，10 项）**
+**后端（ruoyi-ai 10 项 + ruoyi-framework 1 项）**
 
 1. `domain/assistant/AssistantAction.java`：新增 dialogKey/tabKey/confirm 三字段（无载荷类）
 2. `service/PseudoAssistantProvider.java`：两意图动作构建与无权限回退
@@ -768,7 +798,8 @@ PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 7. `service/IAssistantService.java` + `impl/AssistantServiceImpl.java`：反馈 DTO 校验与 action_json 解析比对逻辑
 8. `ratelimit/AssistantRateLimiter.java`：新增 `check(namespace, userId, count, seconds)` 重载与 `NS_FEEDBACK` 常量；旧 `check(userId, count, seconds)` 保留并委托，chat 的 key 与行为不变
 9. `stream/AssistantStreamService.java`：Terminal 增 PROCESSING、StreamContext 增 terminalLock；两阶段状态机——insert(rows>0，含 DuplicateKey 重读) → 锁内检查点发送 → DB 条件更新仲裁（3 次锁外退避重试，rows==1 才发 done）；`transitionTo` 锁内统一回调（条件 update + 补偿 insert 重复键重读收敛）；openDialog 抑制保留；事件协议与线程池不动
-10. `patches/patch-1.0-<时间戳>.sql`：版本守卫 + 新表 DDL（完整组合枚举 CHECK 三条、uk_message_id）+ 幂等放宽 `apms_assistant_log` 的 chk_assistant_status 加入 processing（用户执行）
+10. `patches/patch-1.0-261219094343.sql`：版本守卫 + 新表 DDL（完整组合枚举 CHECK 三条、uk_message_id）+ 幂等放宽 `apms_assistant_log` 的 chk_assistant_status 加入 processing（用户已在 dev 执行）
+11. `ruoyi-framework/.../JwtAuthenticationTokenFilter.java`（运行验收新增）：`shouldNotFilterAsyncDispatch()` 返回 false，修复 SSE ASYNC 二次分派匿名拒绝导致连接不关闭
 
 **前端（12 项）**
 
@@ -776,12 +807,12 @@ PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 2. `src/ai/index.js`、`src/ai-stub/index.js`：透出注册 API，空桩同形
 3. `assistantActions.js`：`runOpenDialog` 序列、页签白名单、`isActionFinished()` 锁定集合（含 interrupted）与纯函数
 4. `assistantSession.js`：payload v2——持久化 sessionId/actionState/messageId，load 返回形态改 `{ sessionId, messages }`，兼容旧 payload；`saveAssistantSession` 改返回 boolean；另增待发反馈队列（独立 storage 键、owner 校验、上限 10、FIFO）
-5. `assistantStore.js`：确认/取消/执行状态机（含终态守卫）、`setActionState()` 统一转换入口并返回 persist 结果（赋值即 persist，running 先落盘后执行；openDialog 落盘失败中止、navigate 放行）、initialize 将 running 映射为 interrupted、反馈上报与待发队列冲刷
+5. `assistantStore.js`：确认/取消/执行状态机（含终态守卫）、`setActionState()` 统一转换入口并返回 persist 结果（赋值即 persist，running 先落盘后执行；openDialog 落盘失败中止、navigate 放行）、initialize 将 running 映射为 interrupted、反馈上报与待发队列冲刷；`send()` 在 push 后使用 reactive proxy，保证 SSE 动作变更驱动渲染（修订 22）
 6. `AssistantMessage.vue`：内联确认条、锁定态按钮禁用与状态文案（含「执行中断」）
 7. `assistantClient.js`：`postActionFeedback`（demo 短路；缺 messageId 的历史消息跳过上报；400 不重试、404/429/5xx/网络错误有界退避重试 3 次）
 8. `assistantDemo.js`：新动作同构
 9. `views/apms/athlete/index.vue`、`views/apms/dispatch/index.vue`、`views/apms/testResult/index.vue`：注册/注销
-10. `.trae/demo-tests/assistant.mjs`：新增用例（持久化往返、写入时机 spy、running→interrupted 恢复、重试分类、待发队列）
+10. `.trae/demo-tests/assistant.mjs`：新增用例（持久化往返、写入时机 spy、running→interrupted 恢复、重试分类、待发队列、SSE reactive effect 失效回归、跨账号在途动作隔离、同账号清空审计、no-perm 契约，共 29 项）
 11. `.trae/INDEX.md`：登记本文档入口
 
 ---

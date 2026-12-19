@@ -12,6 +12,13 @@
 import { defineComponent, h, onMounted } from 'vue'
 import plugins from './core/registry'
 import { aiState, loadAiFeatures, pluginEnabled } from './core/features'
+import {
+  registerRpaAction,
+  unregisterRpaAction,
+  hasRpaAction,
+  waitRpaAction,
+  runRpaAction
+} from './plugins/rpa/actionRegistry'
 
 /** 幂等初始化；登录布局挂载时调用，失败静默（features.js 内部已吞错） */
 export async function initAi() {
@@ -48,3 +55,6 @@ export const AiLaunchers = defineComponent({
 })
 
 export { aiState, pluginEnabled, loadAiFeatures }
+
+// 业务页注册受控动作处理器；standard 空桩必须逐键同形（no-op/恒无处理器）
+export { registerRpaAction, unregisterRpaAction, hasRpaAction, waitRpaAction, runRpaAction }

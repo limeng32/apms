@@ -16,6 +16,7 @@ import com.ruoyi.ai.core.AiEnabled;
 import com.ruoyi.ai.core.AiRequestException;
 import com.ruoyi.ai.core.RequireAiPlugin;
 import com.ruoyi.ai.plugin.rpa.RpaPlugin;
+import com.ruoyi.ai.plugin.rpa.domain.assistant.AssistantActionFeedback;
 import com.ruoyi.ai.plugin.rpa.domain.assistant.AssistantChatRequest;
 import com.ruoyi.ai.plugin.rpa.domain.assistant.AssistantPrincipal;
 import com.ruoyi.ai.plugin.rpa.ratelimit.AssistantRateLimiter;
@@ -72,6 +73,20 @@ public class RpaAssistantController extends BaseController
         SseEmitter emitter = new SseEmitter(180_000L);
         assistantStreamService.streamChat(request, principal, emitter);
         return emitter;
+    }
+
+    /**
+     * 受控动作回执：DTO/组合校验 → 独立限流（60 次/60s，与聊天 key 隔离）→ 归属/交叉校验/幂等落库。
+     * 回执是客户端上报，仅用于运行诊断与行为统计，不是「弹窗真的打开/业务真的写入」的证据。
+     */
+    @PostMapping(value = "/action-feedback", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public AjaxResult actionFeedback(@RequestBody AssistantActionFeedback feedback)
+    {
+        assistantService.validateActionFeedback(feedback);
+        LoginUser loginUser = SecurityUtils.getLoginUser();
+        assistantRateLimiter.check(AssistantRateLimiter.NS_FEEDBACK, loginUser.getUserId(), 60, 60);
+        assistantService.submitActionFeedback(feedback, loginUser);
+        return AjaxResult.success();
     }
 
     @GetMapping("/capabilities")

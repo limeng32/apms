@@ -39,4 +39,17 @@ export function loadAiFeatures() {
   return Promise.resolve(aiState)
 }
 
+// 受控动作注册表空实现：standard 构建没有任何 AI 动作处理器
+export function registerRpaAction() {}
+export function unregisterRpaAction() {}
+export function hasRpaAction() {
+  return false
+}
+export function waitRpaAction() {
+  return Promise.resolve(null)
+}
+export async function runRpaAction() {
+  return { ok: false, reason: 'unsupported-in-standard' }
+}
+
 export { aiState }

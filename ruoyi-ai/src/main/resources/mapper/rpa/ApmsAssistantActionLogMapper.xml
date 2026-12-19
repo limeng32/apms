@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.ruoyi.ai.plugin.rpa.persistence.ApmsAssistantActionLogMapper">
+
+    <resultMap id="ApmsAssistantActionLogResult"
+               type="com.ruoyi.ai.plugin.rpa.domain.ApmsAssistantActionLog">
+        <id     column="id"          property="id"/>
+        <result column="session_id"  property="sessionId"/>
+        <result column="message_id"  property="messageId"/>
+        <result column="user_id"     property="userId"/>
+        <result column="user_name"   property="userName"/>
+        <result column="action_type" property="actionType"/>
+        <result column="action_key"  property="actionKey"/>
+        <result column="action_json" property="actionJson"/>
+        <result column="confirmed"   property="confirmed"/>
+        <result column="result"      property="result"/>
+        <result column="error_msg"   property="errorMsg"/>
+        <result column="create_time" property="createTime"/>
+    </resultMap>
+
+    <insert id="insert" parameterType="com.ruoyi.ai.plugin.rpa.domain.ApmsAssistantActionLog"
+            useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO apms_assistant_action_log
+            (session_id, message_id, user_id, user_name, action_type, action_key,
+             action_json, confirmed, result, error_msg, create_time)
+        VALUES
+            (#{sessionId}, #{messageId}, #{userId}, #{userName}, #{actionType}, #{actionKey},
+             #{actionJson}, #{confirmed}, #{result}, #{errorMsg}, NOW())
+    </insert>
+
+    <select id="selectByMessageId" resultMap="ApmsAssistantActionLogResult">
+        SELECT id, session_id, message_id, user_id, user_name, action_type, action_key,
+               action_json, confirmed, result, error_msg, create_time
+          FROM apms_assistant_action_log
+         WHERE message_id = #{messageId}
+         LIMIT 1
+    </select>
+
+</mapper>

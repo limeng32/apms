@@ -33,12 +33,14 @@ const ANSWERS = {
     + '测试任务进度：3 项已完成，1 项待执行。完整履历可在花名册档案中查看。',
   ATHLETE_CREATE: '1. 进入「花名册」，点击右上角「新建运动员档案」。\n'
     + '2. 填写姓名、性别、出生日期、主队伍等信息。\n'
-    + '3. 新建运动员不会自动生成 RTP 状态。',
+    + '3. 新建运动员不会自动生成 RTP 状态。\n\n'
+    + '确认后将为你打开弹窗，不会自动提交。',
   PHV_HOW: '1. 进入「青训发育监控」，上半区录入体态测量。\n'
     + '2. 下半区打开 PHV 计算弹窗。\n'
     + '3. 计算会保存输入快照与算法版本。',
   IMPORT_RESULT: '1. 进入「指标库与任务下发」，切换到「测试结果」页签。\n'
-    + '2. 点击右上角「批量导入」，先预览再确认入库。',
+    + '2. 点击右上角「批量导入」，先预览再确认入库。\n\n'
+    + '确认后将为你打开弹窗，不会自动提交。',
   COMBO_SCORE: '1. 进入「组合测试调度」，切换到「评分记录」页签。\n'
     + '2. 点击右上角「批量计算」，选择组合模型与任务。',
   RTP_EDIT: '1. 进入「健康预警中心」的 RTP 状态看板。\n'
@@ -66,20 +68,31 @@ function matchIntent(question) {
 
 function actionFor(intent) {
   if (intent === 'ATHLETE_CREATE') {
+    // M3 受控动作：与后端同构，零入参；demo 下同样需要用户点「确认执行」
     return {
-      type: 'navigate',
+      type: 'openDialog',
       path: '/athletes/roster',
-      label: '打开花名册并定位新建按钮',
-      highlightKey: 'athlete-add',
+      label: '打开新建运动员档案弹窗',
+      dialogKey: 'athlete-add-dialog',
       requiresPerm: ['apms:athlete:add'],
-      durationMs: 3000
+      confirm: true
+    }
+  }
+  if (intent === 'IMPORT_RESULT') {
+    return {
+      type: 'openDialog',
+      path: '/testings/dispatch',
+      label: '打开批量导入弹窗',
+      tabKey: 'result',
+      dialogKey: 'result-import-dialog',
+      requiresPerm: ['apms:testResult:add'],
+      confirm: true
     }
   }
   const map = {
     // 数据查询类只导航到花名册（行内档案无默认可见锚点，按严格一致原则不带 highlightKey）
     ATHLETE_PROFILE: ['/athletes/roster', '打开花名册查看张志远档案'],
     PHV_HOW: ['/athletes/growth', '打开青训发育监控'],
-    IMPORT_RESULT: ['/testings/dispatch', '打开指标库与任务下发'],
     COMBO_SCORE: ['/testings/combo-dispatch', '打开组合测试调度'],
     RTP_EDIT: ['/healthcare/alert-center', '打开健康预警中心'],
     REPORT_GENERATE: ['/analytics/report-center', '打开报告中心'],

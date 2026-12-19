@@ -66,16 +66,36 @@ public class PseudoAssistantProvider implements AssistantProvider
         AssistantAction action = null;
         if (best.path != null && principal.getAllowedPaths().contains(best.path))
         {
-            action = new AssistantAction();
-            action.setType("navigate");
-            action.setPath(best.path);
-            action.setLabel(best.label);
-            if (best.highlightKey != null && principal.hasPermission(best.highlightPerm))
+            if (best.dialogKey != null && principal.hasPermission(best.dialogPerm))
             {
-                action.setHighlightKey(best.highlightKey);
-                action.setRequiresPerm(Collections.singletonList(best.highlightPerm));
-                action.setDurationMs(3000);
+                // M3 受控动作：只打开空弹窗，不携带任何载荷、不自动提交；
+                // 无权限时落到下方 M1 纯导航（新建按钮本身被 v-hasPermi 隐藏，故也不 highlight）。
+                action = new AssistantAction();
+                action.setType("openDialog");
+                action.setPath(best.path);
+                action.setLabel(best.dialogLabel);
+                action.setDialogKey(best.dialogKey);
+                action.setTabKey(best.tabKey);
+                action.setRequiresPerm(Collections.singletonList(best.dialogPerm));
+                action.setConfirm(Boolean.TRUE);
             }
+            else
+            {
+                action = new AssistantAction();
+                action.setType("navigate");
+                action.setPath(best.path);
+                action.setLabel(best.label);
+                if (best.highlightKey != null && principal.hasPermission(best.highlightPerm))
+                {
+                    action.setHighlightKey(best.highlightKey);
+                    action.setRequiresPerm(Collections.singletonList(best.highlightPerm));
+                    action.setDurationMs(3000);
+                }
+            }
+        }
+        if (action != null && "openDialog".equals(action.getType()))
+        {
+            answer = answer + "\n\n确认后将为你打开弹窗，不会自动提交。";
         }
         return new AssistantReply(best.code, answer, action);
     }
@@ -115,25 +135,34 @@ public class PseudoAssistantProvider implements AssistantProvider
     private List<Intent> buildIntents()
     {
         List<Intent> list = new ArrayList<>();
-        list.add(new Intent("ATHLETE_CREATE",
+        Intent athleteCreate = new Intent("ATHLETE_CREATE",
                 new String[] { "新增运动员", "新建运动员", "建档", "添加运动员", "录入运动员" },
                 "1. 进入「花名册」，点击右上角「新建运动员档案」。\n"
                         + "2. 填写姓名、性别、出生日期、主队伍等必填信息。\n"
                         + "3. 新建运动员不会自动生成 RTP 状态，需要队医后续评估。",
-                PATH_ROSTER, "athlete-add", "apms:athlete:add", "打开花名册并定位新建按钮"));
+                PATH_ROSTER, "athlete-add", "apms:athlete:add", "打开花名册并定位新建按钮");
+        athleteCreate.dialogKey = "athlete-add-dialog";
+        athleteCreate.dialogPerm = "apms:athlete:add";
+        athleteCreate.dialogLabel = "打开新建运动员档案弹窗";
+        list.add(athleteCreate);
         list.add(new Intent("PHV_HOW",
                 new String[] { "phv", "生长发育", "成熟度", "成年身高", "预测身高", "mirwald" },
                 "1. 进入「青训发育监控」，上半区先录入体态测量（身高、坐高、体重）。\n"
                         + "2. 下半区打开 PHV 计算弹窗，可选择体态记录或直接输入参数。\n"
                         + "3. 计算会保存输入快照与算法版本；成年身高由体态保存后自动推导。",
                 PATH_GROWTH, null, null, "打开青训发育监控"));
-        list.add(new Intent("IMPORT_RESULT",
+        Intent importResult = new Intent("IMPORT_RESULT",
                 new String[] { "导入成绩", "成绩导入", "批量导入", "体测导入", "导入体测",
                         "导入测试", "测试成绩", "体测", "导入", "csv", "excel", "xlsx" },
                 "1. 进入「指标库与任务下发」，切换到「测试结果」页签。\n"
                         + "2. 点击右上角「批量导入」，先上传文件预览校验，再确认入库。\n"
                         + "3. 同队员同日已有记录、或来源冲突时，系统会拒绝导入而不是静默覆盖。",
-                PATH_DISPATCH, null, null, "打开指标库与任务下发"));
+                PATH_DISPATCH, null, null, "打开指标库与任务下发");
+        importResult.dialogKey = "result-import-dialog";
+        importResult.dialogPerm = "apms:testResult:add";
+        importResult.dialogLabel = "打开批量导入弹窗";
+        importResult.tabKey = "result";
+        list.add(importResult);
         list.add(new Intent("COMBO_SCORE",
                 new String[] { "组合评分", "组合分", "组合模型", "加权", "t分", "t-score" },
                 "1. 进入「组合测试调度」，切换到「评分记录」页签。\n"
@@ -181,6 +210,11 @@ public class PseudoAssistantProvider implements AssistantProvider
         private final String highlightKey;
         private final String highlightPerm;
         private final String label;
+        /** M3 受控弹窗语义键；非空且具备 dialogPerm 时优先于 navigate */
+        private String dialogKey;
+        private String dialogPerm;
+        private String dialogLabel;
+        private String tabKey;
 
         Intent(String code, String[] keywords, String answer, String path,
                String highlightKey, String highlightPerm, String label)

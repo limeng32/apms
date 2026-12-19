@@ -491,6 +491,7 @@ import ReadOnlyBlock from '@/components/ReadOnlyBlock/index.vue'
 import { ageAvatarColor } from '@/utils/athleteAvatar'
 import { useDict } from '@/utils/dict'
 import { useTouchViewport } from '@/utils/touchViewport'
+import { registerRpaAction, unregisterRpaAction } from '@ai'
 import { Plus, Search, RefreshLeft, MoreFilled, OfficeBuilding } from '@element-plus/icons-vue'
 
 const { proxy } = getCurrentInstance()
@@ -743,6 +744,11 @@ function handleAdd() {
   open.value = true
   title.value = '新建运动员档案'
 }
+
+// RPA 受控动作：只打开空白新建弹窗（固定走 handleAdd=reset+open，零入参，杜绝误入编辑分支）
+const rpaAddDialogHandler = () => handleAdd()
+onMounted(() => registerRpaAction('athlete-add-dialog', rpaAddDialogHandler))
+onUnmounted(() => unregisterRpaAction('athlete-add-dialog', rpaAddDialogHandler))
 function handleUpdate(row) {
   reset()
   getAthlete(row.athleteId).then(res => {

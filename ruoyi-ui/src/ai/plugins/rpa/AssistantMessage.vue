@@ -4,14 +4,34 @@
       <div class="as-text">{{ visibleText }}<span v-if="typing" class="as-caret">▍</span></div>
       <div v-if="message.error" class="as-error">{{ message.error }}</div>
       <div v-if="showAction" class="as-action">
-        <button type="button" class="as-action-btn" :disabled="message.actionState === 'running'"
+        <!-- 受控动作：面板内联二次确认，禁止 ElMessageBox / 新 dialog 套娃 -->
+        <div v-if="isDialog && awaitingConfirm" class="as-confirm">
+          <span class="as-confirm-tip">确认后为你打开弹窗，不会自动提交</span>
+          <span class="as-confirm-btns">
+            <button type="button" class="as-action-btn as-action-primary"
+                    @click="$emit('action', message)">确认执行</button>
+            <button type="button" class="as-action-btn"
+                    @click="$emit('cancel', message)">取消</button>
+          </span>
+        </div>
+
+        <!-- 只读导航：空态单击即执行 -->
+        <button v-else-if="!isDialog && !finished" type="button" class="as-action-btn"
+                :disabled="message.actionState === 'running'"
                 @click="$emit('action', message)">
           <span>{{ message.action.label || '打开页面' }}</span>
           <span v-if="message.actionState === 'running'" class="as-action-state">执行中…</span>
-          <span v-else-if="message.actionState === 'highlighted'" class="as-action-state">已定位</span>
-          <span v-else-if="message.actionState === 'navigated'" class="as-action-state">已打开</span>
           <el-icon v-else><ArrowRight /></el-icon>
         </button>
+
+        <!-- 受控动作落定 / 导航终态：统一禁用并展示结果 -->
+        <button v-else type="button" class="as-action-btn" disabled>
+          <span>{{ message.action.label || '打开页面' }}</span>
+          <span v-if="message.actionState === 'running'" class="as-action-state">执行中…</span>
+          <span v-else-if="stateText" class="as-action-state">{{ stateText }}</span>
+          <el-icon v-else><ArrowRight /></el-icon>
+        </button>
+        <div v-if="showFailedHint" class="as-action-hint">{{ failedHint }}</div>
       </div>
       <div v-if="message.stopped" class="as-meta">已停止展示</div>
     </div>
@@ -21,11 +41,22 @@
 <script setup>
 import { computed } from 'vue'
 import { ArrowRight } from '@element-plus/icons-vue'
+import { isActionFinished } from './assistantActions'
 
 const props = defineProps({
   message: { type: Object, required: true }
 })
-defineEmits(['action'])
+defineEmits(['action', 'cancel'])
+
+const STATE_TEXT = {
+  opened: '已打开',
+  cancelled: '已取消',
+  failed: '执行失败',
+  'no-perm': '无权限·未执行',
+  navigated: '已打开',
+  highlighted: '已定位',
+  interrupted: '执行中断'
+}
 
 const visibleText = computed(() => {
   const m = props.message
@@ -43,6 +74,31 @@ const showAction = computed(() => {
   const m = props.message
   return m && m.role === 'assistant' && m.action && !m.pending
 })
+
+const isDialog = computed(() => props.message?.action?.type === 'openDialog')
+
+// 空态兼容旧数据；新动作到达即 awaiting-confirm
+const awaitingConfirm = computed(() => {
+  const s = props.message?.actionState || ''
+  return s === '' || s === 'awaiting-confirm'
+})
+
+const stateText = computed(() => STATE_TEXT[props.message?.actionState] || '')
+
+const showFailedHint = computed(() => {
+  const m = props.message
+  return m?.actionState === 'failed'
+})
+
+const failedHint = computed(() => {
+  if (props.message?.actionError === 'state-persist-unavailable') {
+    return '本地状态暂不可用，动作未执行，请恢复存储后重试'
+  }
+  return '动作未执行，可手动进入页面操作'
+})
+
+// 锁定判定与 store 同源，不在组件内另维护状态集合
+const finished = computed(() => isActionFinished(props.message?.actionState))
 </script>
 
 <style scoped>
@@ -113,6 +169,32 @@ const showAction = computed(() => {
 }
 .as-action-state {
   color: #64748b;
+  font-size: 11.5px;
+}
+.as-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.as-confirm-tip {
+  color: #64748b;
+  font-size: 11.5px;
+}
+.as-confirm-btns {
+  display: inline-flex;
+  gap: 8px;
+}
+.as-action-primary {
+  background: var(--el-color-primary);
+  border-color: var(--el-color-primary);
+  color: #fff;
+}
+.as-action-primary:hover {
+  background: var(--el-color-primary-light-3);
+}
+.as-action-hint {
+  margin-top: 5px;
+  color: #b45309;
   font-size: 11.5px;
 }
 .as-meta {

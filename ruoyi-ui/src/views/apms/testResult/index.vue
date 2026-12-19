@@ -382,6 +382,7 @@ import { useDrawerOffset, useDrawerSize } from '@/utils/drawerOffset'
 import { useTouchViewport } from '@/utils/touchViewport'
 import { useDrawerHistory } from '@/utils/useDrawerHistory'
 import { vDrawerSwipe } from '@/utils/drawerSwipe'
+import { registerRpaAction, unregisterRpaAction } from '@ai'
 
 const { proxy } = getCurrentInstance()
 const { drawerPanelStyle } = useDrawerOffset()
@@ -400,6 +401,11 @@ const importDialogRef = ref(null)
 const hasImportPerm = computed(() => checkPermi(['apms:testResult:add']))
 const hasRemovePerm = computed(() => checkPermi(['apms:testResult:remove']))
 function handleImportSuccess() { getList(); loadStats() }
+
+// RPA 受控动作：只打开批量导入弹窗（零入参、不触发上传/提交）；随懒挂载自然延迟注册
+const rpaImportDialogHandler = () => importDialogRef.value?.open()
+onMounted(() => registerRpaAction('result-import-dialog', rpaImportDialogHandler))
+onUnmounted(() => unregisterRpaAction('result-import-dialog', rpaImportDialogHandler))
 
 // ========= 列表批量选择/删除 =========
 const selectedIds = reactive({})     // id -> true（跨页保留）

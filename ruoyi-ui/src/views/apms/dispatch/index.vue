@@ -46,6 +46,7 @@ import IndicatorPage from '@/views/apms/indicator/index.vue'
 import TestTaskPage from '@/views/apms/testTask/index.vue'
 import TestResultPage from '@/views/apms/testResult/index.vue'
 import ReadOnlyBlock from '@/components/ReadOnlyBlock/index.vue'
+import { registerRpaAction, unregisterRpaAction } from '@ai'
 
 const TABS = [
   { key: 'indicator', label: '指标库' },
@@ -82,6 +83,11 @@ watch(() => route.query.tab, (v) => {
     loaded[key] = true
   }
 })
+
+// RPA：openDialog 带 tabKey=result 时先切到「测试结果」，触发子页懒挂载后再等待其弹窗处理器
+const rpaResultTabHandler = () => switchTab('result')
+onMounted(() => registerRpaAction('dispatch-result-tab', rpaResultTabHandler))
+onUnmounted(() => unregisterRpaAction('dispatch-result-tab', rpaResultTabHandler))
 </script>
 
 <style lang="scss" scoped>

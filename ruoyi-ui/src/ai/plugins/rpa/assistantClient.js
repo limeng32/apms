@@ -67,6 +67,43 @@ export async function streamChat(payload, { onEvent, signal } = {}) {
   }
 }
 
+/**
+ * 动作回执：真实模式走 axios（自动 baseURL/Bearer/401 处理），demo 直接 resolve 零网络。
+ * 注意：401 会走 request 拦截器的既有登出链路，调用方不得将其入队。
+ * @returns {Promise<boolean>} true=已接收/幂等成功；false=永久失败（400/401，不重试）
+ * @throws {AssistantError} 瞬时失败（404/429/5xx/网络），由调用方决定重试/入队
+ */
+export async function postActionFeedback(payload) {
+  if (isDemoMode()) return true
+  try {
+    await request({
+      url: '/apms/ai/rpa/action-feedback',
+      method: 'post',
+      data: payload,
+      // 回执是后台 best-effort 行为：400/404/429/5xx/网络异常均由调用方静默重试/入队，
+      // 不触发全局 ElMessage/Notification（401 的重新登录提示仍走既有链路）
+      silent: true
+    })
+    return true
+  } catch (e) {
+    const status = e?.response?.status || e?.status || 0
+    if (status === 400) {
+      console.warn('[assistant] action feedback rejected (permanent 400)', e?.message || e)
+      return false
+    }
+    if (status === 401) {
+      console.warn('[assistant] action feedback unauthorized, dropped with session')
+      return false
+    }
+    if (status === 404 || status === 429 || status >= 500 || status === 0) {
+      throw e
+    }
+    // 其他 4xx（如 403）同样视为永久失败，避免无意义重试
+    console.warn('[assistant] action feedback rejected (permanent)', status)
+    return false
+  }
+}
+
 async function toAssistantError(res) {
   const status = res.status
   let body = null

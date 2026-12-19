@@ -1,5 +1,6 @@
 import { nextTick } from 'vue'
 import { checkPermi } from '@/utils/permission'
+import { waitRpaAction, runRpaAction } from './actionRegistry'
 
 const HIGHLIGHT_CLASS = 'rk-assistant-highlight'
 const WAIT_TIMEOUT_MS = 5000
@@ -7,6 +8,37 @@ const WAIT_TIMEOUT_MS = 5000
 const TARGETS = {
   'athlete-add': '[data-rpa="athlete-add"]'
 }
+
+/** 与后端 result 枚举逐字一致的四个受控动作终态 + 导航终态 + 客户端内部 interrupted */
+export const ACTION_FINAL_STATES = Object.freeze([
+  'opened', 'cancelled', 'failed', 'no-perm', 'navigated', 'highlighted', 'interrupted'
+])
+
+/** 锁定态：除空态 / awaiting-confirm / running 外全部不可再次执行 */
+export function isActionFinished(state) {
+  return ACTION_FINAL_STATES.includes(state)
+}
+
+/** 回执 result 四值（与后端 result 枚举、数据库 CHECK 逐字一致） */
+export const FEEDBACK_RESULTS = Object.freeze(['opened', 'cancelled', 'failed', 'no-perm'])
+
+/** confirmed/result 完整合法组合只有四种，与后端 chk_action_decision 同源 */
+export function isValidFeedbackDecision(confirmed, result) {
+  if (!FEEDBACK_RESULTS.includes(result)) return false
+  if (confirmed === false) return result === 'cancelled'
+  if (confirmed === true) return result !== 'cancelled'
+  return false
+}
+
+/** dispatch 页签白名单：首批只允许 result（其余页签后续按同机制扩展） */
+const TAB_HANDLERS = {
+  '/testings/dispatch': {
+    result: 'dispatch-result-tab'
+  }
+}
+
+/** 允许经助手打开的弹窗语义键（与后端 §3.2 注册表一致，仅用于未知键提前失败） */
+const DIALOG_KEYS = new Set(['athlete-add-dialog', 'result-import-dialog'])
 
 function normalizePath(path) {
   if (!path) return ''
@@ -92,26 +124,88 @@ function highlight(el, durationMs) {
   setTimeout(() => el.classList.remove(HIGHLIGHT_CLASS), durationMs || 3000)
 }
 
-/**
- * 执行 navigate（+ highlightKey）。失败只返回原因，不抛错。
- * @param {object} action 后端下发动作
- * @param {object} ctx { router, allowedPaths, actionSeq }
- */
-export async function runAction(action, ctx) {
-  if (!action || action.type !== 'navigate') {
-    return { ok: false, reason: 'unsupported-action' }
-  }
+/** 路由规范化 + allowedPaths + 404 兜底排除，navigate/openDialog 共用同一套校验 */
+function validateRoute(action, ctx) {
   const path = normalizePath(action.path)
   if (!path || !ctx.allowedPaths || !ctx.allowedPaths.has(path)) {
     return { ok: false, reason: 'route-not-allowed' }
   }
-
   const resolved = ctx.router.resolve(path)
   const matched = resolved.matched || []
   const last = matched[matched.length - 1]
   if (isCatchAllRoute(resolved) || !last || !last.name) {
     return { ok: false, reason: 'route-not-found' }
   }
+  return { ok: true, path }
+}
+
+/**
+ * 执行 openDialog：导航 → 可选切页签 → 等懒挂载处理器 → 权限复核 → 打开空弹窗。
+ * 全程零入参；任何一步失败只返回原因，不抛错。
+ */
+export async function runOpenDialog(action, ctx, normalizedPath) {
+  const path = normalizedPath || normalizePath(action.path)
+  const seq = ctx.actionSeq
+  const isCurrent = () => (ctx.isCurrent ? ctx.isCurrent() : seq === ctx.actionSeq)
+  const onTarget = () => normalizePath(ctx.router.currentRoute.value.path) === path
+  const cancelled = () => !isCurrent() || !onTarget()
+
+  await ctx.router.push(path)
+  if (!isCurrent()) return { ok: false, reason: 'superseded' }
+  if (!onTarget()) return { ok: false, reason: 'not-on-target' }
+
+  if (action.tabKey) {
+    const tabHandler = TAB_HANDLERS[path] && TAB_HANDLERS[path][action.tabKey]
+    if (!tabHandler) return { ok: false, reason: 'tab-not-allowed' }
+    const tabReady = await waitRpaAction(tabHandler, {
+      timeoutMs: WAIT_TIMEOUT_MS,
+      isCancelled: cancelled
+    })
+    if (!tabReady) return { ok: false, reason: cancelled() ? 'superseded' : 'tab-not-ready' }
+    if (!isCurrent()) return { ok: false, reason: 'superseded' }
+    const switched = await runRpaAction(tabHandler)
+    if (!switched.ok) return { ok: false, reason: 'tab-switch-failed', error: switched.error }
+    await nextTick()
+  }
+
+  const dialogKey = action.dialogKey
+  if (!dialogKey || !DIALOG_KEYS.has(dialogKey)) {
+    return { ok: false, reason: 'dialog-not-allowed' }
+  }
+  const handler = await waitRpaAction(dialogKey, {
+    timeoutMs: WAIT_TIMEOUT_MS,
+    isCancelled: cancelled
+  })
+  if (!handler) return { ok: false, reason: cancelled() ? 'superseded' : 'dialog-not-ready' }
+  if (!isCurrent()) return { ok: false, reason: 'superseded' }
+
+  // 前端二次复核按钮权限；无权限不打开，独立终态 no-perm
+  if (action.requiresPerm && !checkPermi(action.requiresPerm)) {
+    return { ok: false, reason: 'no-perm' }
+  }
+
+  const opened = await runRpaAction(dialogKey)
+  if (!opened.ok) {
+    return { ok: false, reason: opened.reason || 'dialog-open-failed', error: opened.error }
+  }
+  return { ok: true, opened: true }
+}
+
+/**
+ * 执行 navigate（+ highlightKey）或 openDialog。失败只返回原因，不抛错。
+ * @param {object} action 后端下发动作
+ * @param {object} ctx { router, allowedPaths, actionSeq, isCurrent }
+ */
+export async function runAction(action, ctx) {
+  if (!action || (action.type !== 'navigate' && action.type !== 'openDialog')) {
+    return { ok: false, reason: 'unsupported-action' }
+  }
+  const checked = validateRoute(action, ctx)
+  if (!checked.ok) return checked
+  if (action.type === 'openDialog') {
+    return runOpenDialog(action, ctx, checked.path)
+  }
+  const path = checked.path
 
   const seq = ctx.actionSeq
   const isCurrent = () => (ctx.isCurrent ? ctx.isCurrent() : seq === ctx.actionSeq)

@@ -12,6 +12,36 @@ const SRC = `${UI}/src/ai/plugins/rpa`
 const demo = await import(pathToFileURL(`${SRC}/assistantDemo.js`).href)
 const { parseSse } = await import(pathToFileURL(`${SRC}/assistantSse.js`).href)
 
+/**
+ * 业务模块含 `@/` 别名与 Vue 依赖，Node 无法直接解析；
+ * 仅对纯函数测试做源码级导入替换（去掉 vue/permission/registry 依赖）后以 data URL 加载。
+ */
+async function loadPureActions() {
+  const fs = await import('node:fs/promises')
+  let source = await fs.readFile(`${SRC}/assistantActions.js`, 'utf8')
+  source = source.replace(/^import .*$/gm, '')
+  return import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
+}
+
+async function loadSessionModule({ demoMode = true } = {}) {
+  const fs = await import('node:fs/promises')
+  let source = await fs.readFile(`${SRC}/assistantSession.js`, 'utf8')
+  source = source.replace("import { isDemoMode } from '@/utils/auth'",
+    `const isDemoMode = () => ${demoMode ? 'true' : 'false'}`)
+  return import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
+}
+
+function installSessionStorage(initial = {}) {
+  const map = new Map(Object.entries(initial))
+  globalThis.sessionStorage = {
+    getItem: k => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: k => map.delete(k),
+    _map: map
+  }
+  return map
+}
+
 let fetchCalls = 0
 const realFetch = globalThis.fetch
 globalThis.fetch = (...args) => {
@@ -89,7 +119,8 @@ await test('数据查询意图不与操作类意图互相误命中', async () =>
     onEvent: (event, data) => events.push([event, data])
   })
   const action = events.find(([e]) => e === 'action')[1]
-  assert.equal(action.highlightKey, 'athlete-add', '新增运动员意图不受新正则影响')
+  assert.equal(action.type, 'openDialog', '新增运动员应下发受控打开动作')
+  assert.equal(action.dialogKey, 'athlete-add-dialog')
 })
 
 await test('Demo 聊天零网络，并下发 meta/delta/done', async () => {
@@ -104,20 +135,37 @@ await test('Demo 聊天零网络，并下发 meta/delta/done', async () => {
   assert.equal(events[events.length - 1][0], 'done')
 })
 
-await test('新增运动员带 athlete-add / requiresPerm', async () => {
+await test('新增运动员下发 athlete-add-dialog / confirm / requiresPerm，且零载荷', async () => {
   const events = []
   await demo.demoChatStream({ message: '怎么新增运动员' }, {
     onEvent: (event, data) => events.push([event, data])
   })
   const action = events.find(([e]) => e === 'action')[1]
+  assert.equal(action.type, 'openDialog')
   assert.equal(action.path, '/athletes/roster')
-  assert.equal(action.highlightKey, 'athlete-add')
+  assert.equal(action.dialogKey, 'athlete-add-dialog')
+  assert.equal(action.confirm, true)
+  assert.equal(action.tabKey, undefined)
   assert.deepEqual(action.requiresPerm, ['apms:athlete:add'])
+  for (const forbidden of ['prefill', 'payload', 'athleteId', 'form']) {
+    assert.equal(action[forbidden], undefined, `不得存在载荷字段 ${forbidden}`)
+  }
 })
 
-await test('导入成绩/报告下载只导航，不返回错误高亮', async () => {
+await test('导入成绩下发 result-import-dialog + tabKey=result；报告/组合仍只导航', async () => {
+  const importEvents = []
+  await demo.demoChatStream({ message: '怎么导入成绩' }, {
+    onEvent: (event, data) => importEvents.push([event, data])
+  })
+  const importAction = importEvents.find(([e]) => e === 'action')[1]
+  assert.equal(importAction.type, 'openDialog')
+  assert.equal(importAction.path, '/testings/dispatch')
+  assert.equal(importAction.tabKey, 'result')
+  assert.equal(importAction.dialogKey, 'result-import-dialog')
+  assert.equal(importAction.confirm, true)
+  assert.deepEqual(importAction.requiresPerm, ['apms:testResult:add'])
+
   for (const [message, path] of [
-    ['怎么导入成绩', '/testings/dispatch'],
     ['报告在哪下载', '/analytics/report-center'],
     ['组合评分怎么算', '/testings/combo-dispatch']
   ]) {
@@ -126,7 +174,9 @@ await test('导入成绩/报告下载只导航，不返回错误高亮', async (
       onEvent: (event, data) => events.push([event, data])
     })
     const action = (events.find(([e]) => e === 'action') || [])[1]
+    assert.equal(action.type, 'navigate')
     assert.equal(action.path, path)
+    assert.equal(action.dialogKey, undefined)
     assert.equal(action.highlightKey, undefined)
   }
 })
@@ -191,12 +241,618 @@ await test('SSE 坏帧丢弃，不影响后续帧', async () => {
 
 globalThis.fetch = realFetch
 
+// ===== M3：动作注册表 / 终态判定 / 回执组合 / 会话持久化 =====
+const registry = await import(pathToFileURL(`${SRC}/actionRegistry.js`).href)
+
+await test('actionRegistry：注册/重复注册/注销/未知键/无参执行/等待超时', async () => {
+  registry.clearRpaActions()
+  assert.equal(registry.hasRpaAction('k'), false)
+  assert.deepEqual(await registry.runRpaAction('missing'),
+    { ok: false, reason: 'handler-not-found' })
+
+  let calls = 0
+  const h1 = () => { calls += 1 }
+  const h2 = () => { calls += 2 }
+  const oldWarn = console.warn
+  console.warn = () => {}
+  registry.registerRpaAction('k', h1)
+  registry.registerRpaAction('k', h2) // 重复注册后者生效并 warn
+  console.warn = oldWarn
+  assert.equal(registry.hasRpaAction('k'), true)
+  assert.deepEqual(await registry.runRpaAction('k'), { ok: true })
+  assert.equal(calls, 2, '应以最后注册的 h2 零参执行')
+
+  // 旧实例注销不得误删新实例
+  registry.unregisterRpaAction('k', h1)
+  assert.equal(registry.hasRpaAction('k'), true)
+  registry.unregisterRpaAction('k', h2)
+  assert.equal(registry.hasRpaAction('k'), false)
+
+  const started = Date.now()
+  const waited = await registry.waitRpaAction('late', { timeoutMs: 150 })
+  assert.equal(waited, null)
+  assert.ok(Date.now() - started >= 120, '超时等待应接近给定 timeoutMs')
+
+  setTimeout(() => registry.registerRpaAction('late', () => {}), 60)
+  const handler = await registry.waitRpaAction('late', { timeoutMs: 1000 })
+  assert.equal(typeof handler, 'function')
+
+  registry.registerRpaAction('boom', () => { throw new Error('x') })
+  const failed = await registry.runRpaAction('boom')
+  assert.equal(failed.ok, false)
+  assert.equal(failed.reason, 'handler-error')
+  registry.clearRpaActions()
+})
+
+const actionsPure = await loadPureActions()
+
+await test('isActionFinished：七个锁定态，空态/awaiting-confirm/running 不锁定', () => {
+  for (const s of ['opened', 'cancelled', 'failed', 'no-perm', 'navigated', 'highlighted', 'interrupted']) {
+    assert.equal(actionsPure.isActionFinished(s), true, `${s} 应锁定`)
+  }
+  for (const s of ['', 'awaiting-confirm', 'running', undefined, null]) {
+    assert.equal(actionsPure.isActionFinished(s), false, `${s || '<empty>'} 不应锁定`)
+  }
+})
+
+await test('回执 confirmed/result 完整合法组合只有四种', () => {
+  assert.equal(actionsPure.isValidFeedbackDecision(false, 'cancelled'), true)
+  for (const r of ['opened', 'failed', 'no-perm']) {
+    assert.equal(actionsPure.isValidFeedbackDecision(true, r), true)
+  }
+  assert.equal(actionsPure.isValidFeedbackDecision(true, 'cancelled'), false)
+  assert.equal(actionsPure.isValidFeedbackDecision(false, 'opened'), false)
+  assert.equal(actionsPure.isValidFeedbackDecision(false, 'failed'), false)
+  assert.equal(actionsPure.isValidFeedbackDecision(true, 'interrupted'), false)
+  assert.equal(actionsPure.isValidFeedbackDecision(true, 'confirmed'), false)
+  assert.equal(actionsPure.isValidFeedbackDecision(null, 'opened'), false)
+})
+
+await test('session payload v2：sessionId/actionState/messageId/原属会话往返，旧数据回落', async () => {
+  const session = await loadSessionModule()
+  const owner = { mode: 'demo', userId: '7' }
+  installSessionStorage()
+  const sid = '11111111-1111-4111-8111-111111111111'
+  const ok = session.saveAssistantSession(7, sid, [{
+    id: 'm1', role: 'assistant', fullText: 'hi', action: { type: 'openDialog' },
+    actionState: 'opened', messageId: 'srv-1', createdAt: 1
+  }])
+  assert.equal(ok, true)
+  const loaded = session.loadAssistantSession(7)
+  assert.equal(loaded.sessionId, sid)
+  assert.equal(loaded.messages[0].actionState, 'opened')
+  assert.equal(loaded.messages[0].messageId, 'srv-1')
+  assert.equal(loaded.messages[0].sessionId, sid)
+
+  // 旧 payload：无 sessionId、消息无 actionState/messageId
+  const map = installSessionStorage({
+    apms_assistant_session: JSON.stringify({
+      owner,
+      messages: [{ id: 'old', role: 'assistant', text: 'old' }]
+    })
+  })
+  const old = session.loadAssistantSession(7)
+  assert.equal(old.sessionId, null)
+  assert.equal(old.messages[0].actionState, undefined)
+  assert.equal(old.messages[0].messageId, undefined)
+  assert.doesNotThrow(() => old.messages.map(m => m.actionState || ''))
+
+  // owner 不匹配丢弃
+  const mismatch = session.loadAssistantSession(8)
+  assert.deepEqual(mismatch, { sessionId: null, messages: [] })
+  assert.equal(map.has('apms_assistant_session'), false)
+})
+
+await test('session 存储异常时 save 返回 false（openDialog 闸门依据）', async () => {
+  const session = await loadSessionModule()
+  globalThis.sessionStorage = {
+    getItem() { throw new Error('quota') },
+    setItem() { throw new Error('quota') },
+    removeItem() {}
+  }
+  const oldWarn = console.warn
+  console.warn = () => {}
+  const ok = session.saveAssistantSession(7, 'sid', [{ id: 'm', role: 'assistant', text: 'x' }])
+  console.warn = oldWarn
+  assert.equal(ok, false)
+})
+
+await test('待发反馈队列：上限 10 FIFO、owner 隔离、清空会话即清空队列', async () => {
+  const session = await loadSessionModule()
+  installSessionStorage()
+  for (let i = 0; i < 12; i += 1) {
+    session.enqueuePendingFeedback(7, { messageId: `m${i}`, result: 'failed' })
+  }
+  const items = session.loadPendingFeedback(7)
+  assert.equal(items.length, 10)
+  assert.equal(items[0].messageId, 'm2', '最旧两条 m0/m1 被 FIFO 丢弃')
+  assert.equal(items[9].messageId, 'm11')
+  assert.deepEqual(session.loadPendingFeedback(8), [])
+  session.clearAssistantSession(false)
+  assert.deepEqual(session.loadPendingFeedback(7), [])
+})
+
+// ===== store 级：running→interrupted 恢复、先落盘后执行、openDialog 存储闸门、反馈原属会话 =====
+async function loadStoreHarness(actionsPureUrl, { streamImpl = '' } = {}) {
+  const fs = await import('node:fs/promises')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const { createRequire } = await import('node:module')
+  const require = createRequire(pathToFileURL(`${UI}/package.json`))
+  const piniaUrl = pathToFileURL(require.resolve('pinia')).href
+
+  const sessionUrl = `data:text/javascript;base64,${Buffer.from(
+    (await fs.readFile(`${SRC}/assistantSession.js`, 'utf8'))
+      .replace("import { isDemoMode } from '@/utils/auth'", 'const isDemoMode = () => false')
+  ).toString('base64')}`
+
+  const actionsStub = `
+    export { isActionFinished, isValidFeedbackDecision } from '${actionsPureUrl}'
+    export function clearHighlights() {}
+    export async function runAction(action, ctx) {
+      globalThis.__runCalls.push(action)
+      if (globalThis.__runActionHandler) return globalThis.__runActionHandler(action, ctx)
+      return globalThis.__runResult || { ok: true, highlighted: false }
+    }`
+  const actionsUrl = `data:text/javascript;base64,${Buffer.from(actionsStub).toString('base64')}`
+
+  const clientStub = `
+    export async function getCapabilities() { return null }
+    export async function streamChat(payload, { onEvent } = {}) {
+      ${streamImpl || ''}
+    }
+    export async function postActionFeedback(p) {
+      globalThis.__feedbackCalls.push(p)
+      const handler = globalThis.__feedbackHandler
+      if (handler) return handler(p)
+      return true
+    }`
+  const clientUrl = `data:text/javascript;base64,${Buffer.from(clientStub).toString('base64')}`
+
+  const stubs = {
+    pinia: piniaUrl,
+    '@/router': `data:text/javascript,${encodeURIComponent(
+      'export default { currentRoute: { value: { path: "/athletes/roster" } } }')}`,
+    '@/store/modules/user': `data:text/javascript,${encodeURIComponent(
+      'export default function useUserStore(){ return { id: globalThis.__userId || 7 } }')}`,
+    '@/utils/auth': `data:text/javascript,${encodeURIComponent(
+      'export function isDemoMode(){ return false }')}`,
+    './assistantSession': sessionUrl,
+    './assistantClient': clientUrl,
+    './assistantActions': actionsUrl
+  }
+
+  let source = await fs.readFile(`${SRC}/assistantStore.js`, 'utf8')
+  source = source.replace(/import\s+([\s\S]*?)\s+from\s+'([^']+)'/g, (whole, clause, spec) => {
+    if (!stubs[spec]) return whole
+    const names = clause.trim()
+    return `import ${names} from '${stubs[spec]}'`.replace(/^import \{/, 'import {')
+      .replace(`import ${names} from`, names.startsWith('{')
+        ? `import ${names} from` : `import ${names} from`)
+  })
+  // 上面的模板对具名导入同样成立（import { a, b } from '...'），无需特殊处理
+  const file = path.join(os.tmpdir(), `apms-store-${process.pid}-${Date.now()}.mjs`)
+  await fs.writeFile(file, source)
+  try {
+    const mod = await import(`${pathToFileURL(file).href}?v=${Date.now()}`)
+    return mod.default
+  } finally {
+    await fs.unlink(file).catch(() => {})
+  }
+}
+
+const actionsPureUrl = `data:text/javascript;base64,${Buffer.from(
+  (await (await import('node:fs/promises')).readFile(`${SRC}/assistantActions.js`, 'utf8'))
+    .replace(/^import .*$/gm, '')
+).toString('base64')}`
+const useStore = await loadStoreHarness(actionsPureUrl)
+const { setActivePinia, createPinia } = await import(
+  pathToFileURL((await (await import('node:module')).createRequire(
+    pathToFileURL(`${UI}/package.json`)).resolve('pinia'))).href)
+
+function installControllableStorage() {
+  const map = new Map()
+  globalThis.__storage = { failSet: false, writes: [] }
+  // 故障注入用例会产生预期内的 console.warn，静默避免淹没测试结果
+  if (!globalThis.__origWarn) globalThis.__origWarn = console.warn
+  console.warn = (...args) => {
+    if (String(args[0] || '').includes('persist failed')
+      || String(args[0] || '').includes('not persisted')) return
+    globalThis.__origWarn(...args)
+  }
+  globalThis.sessionStorage = {
+    getItem: k => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => {
+      globalThis.__storage.writes.push(String(v))
+      if (globalThis.__storage.failSet) throw new Error('quota')
+      map.set(k, String(v))
+    },
+    removeItem: k => map.delete(k)
+  }
+  return map
+}
+
+function dialogMessage(overrides = {}) {
+  return {
+    id: 'local1', role: 'assistant', text: '', fullText: '', visibleLength: 0,
+    pending: false, streamEnded: true, stopped: false, error: '', intent: '',
+    action: { type: 'openDialog', path: '/athletes/roster', dialogKey: 'athlete-add-dialog' },
+    actionState: 'awaiting-confirm', messageId: 'srv-1', sessionId: '', actionError: '',
+    createdAt: 1, ...overrides
+  }
+}
+
+await test('initialize：running 恢复为 interrupted，不执行/不回执，再次 persist 落为 interrupted', async () => {
+  const map = installControllableStorage()
+  const sid = '22222222-2222-4222-8222-222222222222'
+  map.set('apms_assistant_session', JSON.stringify({
+    owner: { mode: 'real', userId: '7' },
+    sessionId: sid,
+    messages: [{
+      id: 'old', role: 'assistant', text: 'x', actionState: 'running',
+      messageId: 'srv-old', sessionId: sid,
+      action: { type: 'openDialog', dialogKey: 'athlete-add-dialog' }
+    }]
+  }))
+  globalThis.__runCalls = []
+  globalThis.__feedbackCalls = []
+  setActivePinia(createPinia())
+  const store = useStore()
+  await store.initialize()
+  assert.equal(store.sessionId, sid, '原 sessionId 必须还原')
+  assert.equal(store.messages[0].actionState, 'interrupted')
+  assert.equal(store.messages[0].messageId, 'srv-old')
+  assert.equal(globalThis.__runCalls.length, 0, '不得自动重放')
+  assert.equal(globalThis.__feedbackCalls.length, 0, '恢复本身不得产生回执')
+  store.persist()
+  const raw = JSON.parse(map.get('apms_assistant_session'))
+  assert.equal(raw.messages[0].actionState, 'interrupted')
+})
+
+await test('openDialog：running 先落盘后执行；落盘失败则零执行、failed + 回执', async () => {
+  installControllableStorage()
+  globalThis.__runCalls = []
+  globalThis.__feedbackCalls = []
+  setActivePinia(createPinia())
+  const store = useStore()
+  await store.initialize()
+
+  // 正常路径：第一次 setItem（running）必须先于 runAction
+  const msg = dialogMessage({ sessionId: store.sessionId })
+  store.messages.push(msg)
+  await store.confirmAction(msg)
+  assert.equal(msg.actionState, 'opened')
+  assert.equal(globalThis.__runCalls.length, 1)
+  const runningWriteIndex = globalThis.__storage.writes.findIndex(raw => raw.includes('"actionState":"running"'))
+  assert.ok(runningWriteIndex >= 0, 'running 必须落盘')
+  assert.equal(globalThis.__feedbackCalls.length, 1)
+  assert.deepEqual(globalThis.__feedbackCalls[0], {
+    messageId: 'srv-1', sessionId: msg.sessionId, actionType: 'openDialog',
+    actionKey: 'athlete-add-dialog', confirmed: true, result: 'opened', errorMsg: undefined
+  })
+
+  // 存储故障：running 落盘失败 → 执行器零调用、内存 failed、仍上报 failed
+  globalThis.__storage.failSet = true
+  const msg2 = dialogMessage({ id: 'local2', messageId: 'srv-2', sessionId: store.sessionId })
+  store.messages.push(msg2)
+  const before = globalThis.__runCalls.length
+  await store.confirmAction(msg2)
+  assert.equal(msg2.actionState, 'failed')
+  assert.equal(msg2.actionError, 'state-persist-unavailable')
+  assert.equal(globalThis.__runCalls.length, before, 'openDialog 落盘失败禁止执行')
+  const fb = globalThis.__feedbackCalls.at(-1)
+  assert.equal(fb.result, 'failed')
+  assert.equal(fb.errorMsg, 'state-persist-unavailable')
+
+  // 恢复存储后，同一 store 的新消息可正常执行（证明闸门不是永久锁死）
+  globalThis.__storage.failSet = false
+  const msg3 = dialogMessage({ id: 'local3', messageId: 'srv-3', sessionId: store.sessionId })
+  store.messages.push(msg3)
+  await store.confirmAction(msg3)
+  assert.equal(msg3.actionState, 'opened')
+  assert.equal(globalThis.__runCalls.length, before + 1)
+})
+
+await test('账号切换：在途 openDialog 返回后不再以新账号上报旧 messageId', async () => {
+  installControllableStorage()
+  globalThis.__runCalls = []
+  globalThis.__feedbackCalls = []
+  let releaseAction
+  globalThis.__runActionHandler = () => new Promise(resolve => { releaseAction = resolve })
+  setActivePinia(createPinia())
+  const store = useStore()
+  await store.initialize()
+  const msg = dialogMessage({ sessionId: store.sessionId })
+  store.messages.push(msg)
+
+  globalThis.__userId = 7
+  try {
+    const pending = store.confirmAction(msg)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    assert.equal(globalThis.__runCalls.length, 1)
+    const oldEpoch = store.feedbackEpoch
+    globalThis.__userId = 8 // 模拟真正切换账号；resetSession 由登录初始化流程触发
+    store.resetSession(false)
+    assert.ok(store.feedbackEpoch > oldEpoch)
+    releaseAction({ ok: true, opened: true })
+    const result = await pending
+
+    assert.equal(result.ok, true, '执行器自身结果不受 reset 改写')
+    assert.equal(globalThis.__feedbackCalls.length, 0, '旧账号动作不得由新会话上报')
+    assert.equal(sessionStorage.getItem('apms_assistant_pending_feedback'), null,
+      '旧 messageId 不得进入新账号待发队列')
+    assert.equal(store.messages.length, 0, 'reset 后不得回填旧消息/终态')
+  } finally {
+    releaseAction?.({ ok: false, reason: 'test-cleanup' })
+    globalThis.__runActionHandler = null
+    globalThis.__userId = 7
+  }
+})
+
+await test('账号切换：取消与 running 落盘失败同样不跨账号回执', async () => {
+  installControllableStorage()
+  globalThis.__runCalls = []
+  globalThis.__feedbackCalls = []
+  setActivePinia(createPinia())
+  const store = useStore()
+  await store.initialize()
+
+  const cancelled = dialogMessage({ id: 'cancel-account-switch', messageId: 'srv-cancel-switch' })
+  store.messages.push(cancelled)
+  // 在 reportFeedback 前重置：模拟用户点击取消的同时登出/切号
+  globalThis.__userId = 7
+  const originalReport = store.reportFeedback
+  store.reportFeedback = function (...args) {
+    if (args[2] === 'cancelled') {
+      globalThis.__userId = 8
+      this.resetSession(false)
+    }
+    return originalReport.apply(this, args)
+  }
+  store.cancelAction(cancelled)
+  assert.equal(globalThis.__feedbackCalls.length, 0)
+  store.reportFeedback = originalReport
+
+  // running 落盘失败路径：reset 后也不能继续 failed 回执
+  globalThis.__userId = 7
+  globalThis.__storage.failSet = true
+  const failed = dialogMessage({ id: 'fail-account-switch', messageId: 'srv-fail-switch' })
+  store.messages.push(failed)
+  const originalPersist = store.persist
+  let resetOnce = false
+  store.persist = function (...args) {
+    const ok = originalPersist.apply(this, args)
+    if (!ok && !resetOnce) {
+      resetOnce = true
+      globalThis.__userId = 8
+      this.resetSession(false)
+    }
+    return ok
+  }
+  await store.confirmAction(failed)
+  assert.equal(globalThis.__runCalls.length, 0)
+  assert.equal(globalThis.__feedbackCalls.length, 0)
+  store.persist = originalPersist
+  globalThis.__storage.failSet = false
+  globalThis.__userId = 7
+})
+
+await test('同账号清空会话：在途动作终态仍允许一次性审计上报', async () => {
+  installControllableStorage()
+  globalThis.__runCalls = []
+  globalThis.__feedbackCalls = []
+  globalThis.__userId = 7
+  setActivePinia(createPinia())
+  const store = useStore()
+  await store.initialize()
+  const msg = dialogMessage({ id: 'same-user-clear', messageId: 'srv-same-user-clear' })
+  store.messages.push(msg)
+
+  const originalReport = store.reportFeedback
+  store.reportFeedback = function (...args) {
+    if (args[2] === 'opened') this.resetSession(false)
+    return originalReport.apply(this, args)
+  }
+  await store.confirmAction(msg)
+  assert.equal(globalThis.__feedbackCalls.length, 1)
+  assert.equal(globalThis.__feedbackCalls[0].messageId, 'srv-same-user-clear')
+  store.reportFeedback = originalReport
+})
+
+await test('openDialog 执行器返回 no-perm：锁定无权限终态并发送合法 confirmed=1/no-perm 回执', async () => {
+  installControllableStorage()
+  globalThis.__runCalls = []
+  globalThis.__feedbackCalls = []
+  globalThis.__userId = 7
+  globalThis.__runActionHandler = async () => ({ ok: false, reason: 'no-perm' })
+  setActivePinia(createPinia())
+  const store = useStore()
+  await store.initialize()
+  const msg = dialogMessage({ id: 'no-perm-ok', messageId: 'srv-no-perm-ok' })
+  store.messages.push(msg)
+
+  await store.confirmAction(msg)
+  assert.equal(msg.actionState, 'no-perm')
+  assert.equal(globalThis.__feedbackCalls.length, 1)
+  assert.equal(globalThis.__feedbackCalls[0].confirmed, true)
+  assert.equal(globalThis.__feedbackCalls[0].result, 'no-perm')
+  globalThis.__runActionHandler = null
+})
+
+await test('navigate：running 落盘失败仍执行（只读放行），终态为 navigated', async () => {
+  installControllableStorage()
+  globalThis.__runCalls = []
+  globalThis.__feedbackCalls = []
+  setActivePinia(createPinia())
+  const store = useStore()
+  await store.initialize()
+  globalThis.__storage.failSet = true
+  const msg = dialogMessage({
+    action: { type: 'navigate', path: '/athletes/roster' },
+    actionState: ''
+  })
+  store.messages.push(msg)
+  await store.executeAction(msg)
+  assert.equal(globalThis.__runCalls.length, 1, 'navigate 不受存储闸门限制')
+  assert.equal(msg.actionState, 'navigated')
+  assert.equal(globalThis.__feedbackCalls.length, 0, '导航无回执')
+})
+
+await test('反馈：400 不重试；5xx 重试 3 次后入队；401 立即停止且不入队；重开面板冲刷成功', async () => {
+  installControllableStorage()
+  globalThis.__feedbackCalls = []
+  setActivePinia(createPinia())
+  const store = useStore()
+  await store.initialize()
+  const msg = dialogMessage({ sessionId: store.sessionId })
+  store.messages.push(msg)
+
+  // 退避打桩为即时，仅验证次数/顺序/队列语义（生产为 300ms/1s/3s ±20%）
+  const realSetTimeout = globalThis.setTimeout
+  globalThis.setTimeout = (fn, ms, ...rest) => realSetTimeout(fn, ms >= 250 ? 0 : ms, ...rest)
+  try {
+    // 400：真实 assistantClient 已将其识别为永久失败并返回 false（不抛出），store 只调一次、不入队
+    globalThis.__feedbackHandler = async () => false
+    await store.reportFeedback(msg, true, 'opened', '')
+    assert.equal(globalThis.__feedbackCalls.length, 1)
+    assert.deepEqual(sessionStorage.getItem('apms_assistant_pending_feedback'), null)
+
+    // 500：初次 + 3 次重试（共 4 次），耗尽后入队 1 条
+    globalThis.__feedbackCalls = []
+    globalThis.__feedbackHandler = async () => {
+      const err = new Error('boom')
+      err.response = { status: 500 }
+      throw err
+    }
+    await store.reportFeedback(msg, true, 'failed', 'dialog-not-ready')
+    assert.equal(globalThis.__feedbackCalls.length, 4)
+    let pending = JSON.parse(sessionStorage.getItem('apms_assistant_pending_feedback'))
+    assert.equal(pending.items.length, 1)
+    assert.equal(pending.items[0].result, 'failed')
+    assert.ok(pending.items[0].queuedAt)
+
+    // 重开面板：接口恢复后冲刷，队列清空且不发送本地 queuedAt 元数据
+    globalThis.__feedbackCalls = []
+    globalThis.__feedbackHandler = async p => {
+      assert.equal(p.queuedAt, undefined)
+      return true
+    }
+    store.openPanel()
+    await store.flushPendingFeedback()
+    pending = JSON.parse(sessionStorage.getItem('apms_assistant_pending_feedback') || '{"items":[]}')
+    assert.equal(pending.items.length, 0)
+
+    // 401：不重试、不入队、且不得把冲刷前的旧队列快照写回复活队列
+    sessionStorage.setItem('apms_assistant_pending_feedback', JSON.stringify({
+      owner: { mode: 'real', userId: '7' },
+      items: [{ messageId: 'old', sessionId: store.sessionId, actionType: 'openDialog',
+        actionKey: 'athlete-add-dialog', confirmed: true, result: 'opened', queuedAt: 1 }]
+    }))
+    globalThis.__feedbackCalls = []
+    globalThis.__feedbackHandler = async () => {
+      const err = new Error('unauthorized')
+      err.response = { status: 401 }
+      // 模拟 request 拦截器登出清理
+      sessionStorage.removeItem('apms_assistant_pending_feedback')
+      throw err
+    }
+    await store.flushPendingFeedback()
+    assert.equal(globalThis.__feedbackCalls.length, 1)
+    assert.equal(sessionStorage.getItem('apms_assistant_pending_feedback'), null,
+      '401 后旧快照不得回写')
+  } finally {
+    globalThis.setTimeout = realSetTimeout
+    globalThis.__feedbackHandler = null
+  }
+})
+
+await test('登出/reset 纪元：在途反馈重试中止且不向清空后的队列回写', async () => {
+  installControllableStorage()
+  globalThis.__feedbackCalls = []
+  setActivePinia(createPinia())
+  const store = useStore()
+  await store.initialize()
+  const msg = dialogMessage({ sessionId: store.sessionId })
+  store.messages.push(msg)
+
+  let rejectFirst
+  globalThis.__feedbackHandler = () => new Promise((resolve, reject) => {
+    rejectFirst = reject
+  })
+  const pendingReport = store.reportFeedback(msg, true, 'opened', '')
+  await new Promise(r => setTimeout(r, 0)) // 等第一次请求发出
+  store.resetSession(false)
+  rejectFirst(Object.assign(new Error('network'), {}))
+  await pendingReport
+  assert.equal(sessionStorage.getItem('apms_assistant_pending_feedback'), null,
+    'reset 后不得入队')
+  globalThis.__feedbackHandler = null
+})
+
+await test('历史消息反馈使用消息原属 sessionId，而非刷新后的当前会话', async () => {
+  installControllableStorage()
+  globalThis.__feedbackCalls = []
+  setActivePinia(createPinia())
+  const store = useStore()
+  await store.initialize()
+  const oldSid = '33333333-3333-4333-8333-333333333333'
+  const msg = dialogMessage({ actionState: 'opened', sessionId: oldSid })
+  store.messages.push(msg)
+  await store.reportFeedback(msg, true, 'opened', '')
+  assert.equal(globalThis.__feedbackCalls[0].sessionId, oldSid)
+})
+
+await test('SSE 写入响应式代理：action 到达后 computed 立即失效，不等打字机结束', async () => {
+  installControllableStorage()
+  const { computed, effect, nextTick } = await import(
+    pathToFileURL((await (await import('node:module')).createRequire(
+      pathToFileURL(`${UI}/package.json`)).resolve('vue'))).href)
+  const streamImpl = `
+    onEvent('meta', { messageId: 'srv-reactive' });
+    onEvent('delta', { text: '指引' });
+    onEvent('action', {
+      type: 'openDialog', path: '/athletes/roster', label: '打开新建运动员档案弹窗',
+      dialogKey: 'athlete-add-dialog', confirm: true
+    });
+    onEvent('done', { finishReason: 'stop' });`
+  const reactiveStore = await loadStoreHarness(actionsPureUrl, { streamImpl })
+  setActivePinia(createPinia())
+  const store = reactiveStore()
+  await store.initialize()
+
+  const tracked = []
+  const runners = [
+    effect(() => { store.messages[1]?.pending; tracked.push('pending') }),
+    effect(() => { store.messages[1]?.actionState; tracked.push('state') }),
+    effect(() => { store.messages[1]?.action?.type; tracked.push('type') })
+  ]
+  tracked.length = 0
+
+  await store.send('怎么新增运动员')
+  await new Promise(resolve => setTimeout(resolve, 80))
+  await nextTick()
+
+  const reply = store.messages[1]
+  assert.equal(reply.actionState, 'awaiting-confirm')
+  assert.equal(reply.action?.dialogKey, 'athlete-add-dialog')
+  assert.ok(tracked.includes('state'), `actionState 必须触发 effect，实际: ${tracked.join(',')}`)
+  assert.ok(tracked.includes('type'), `action.type 必须触发 effect，实际: ${tracked.join(',')}`)
+  assert.equal(reply.pending, false)
+  runners.forEach(stop => stop())
+  store.stopTyping()
+})
+
 // ===== 空桩契约：src/ai-stub 必须与 src/ai/index.js 逐键同形，standard 构建主干才不会断 =====
 const stub = await import(pathToFileURL(`${UI}/src/ai-stub/index.js`).href)
 await test('standard 空桩与 AI 容器同形且恒为无能力', async () => {
-  for (const key of ['initAi', 'aiMockHandlers', 'clearAiSession', 'pluginEnabled', 'loadAiFeatures']) {
+  for (const key of ['initAi', 'aiMockHandlers', 'clearAiSession', 'pluginEnabled', 'loadAiFeatures',
+    'registerRpaAction', 'unregisterRpaAction', 'hasRpaAction', 'waitRpaAction', 'runRpaAction']) {
     assert.equal(typeof stub[key], 'function', `缺少函数导出 ${key}`)
   }
+  assert.equal(stub.hasRpaAction('athlete-add-dialog'), false)
+  assert.equal(await stub.waitRpaAction('athlete-add-dialog'), null)
+  assert.equal((await stub.runRpaAction('x')).ok, false)
+  assert.doesNotThrow(() => stub.registerRpaAction('x', () => {}))
   assert.ok(stub.AiLaunchers, '缺少 AiLaunchers 组件导出')
   assert.ok(stub.aiState && stub.aiState.edition === 'standard', '空桩 edition 必须为 standard')
   assert.deepEqual(stub.aiMockHandlers(), [], '空桩不得注册任何 mock')

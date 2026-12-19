@@ -27,6 +27,18 @@ public class JwtAuthenticationTokenFilter extends OncePerRequestFilter
     @Autowired
     private TokenService tokenService;
 
+    /**
+     * SSE 等异步请求在 emitter.complete()/错误处理时会发生 ASYNC 二次分派。
+     * 无 session 模式下 SecurityContext 不会跨分派保留，若跳过异步分派，
+     * 后续 AuthorizationFilter 会以匿名身份拒绝已认证请求（响应已提交时表现为
+     * Access Denied 且 SSE 连接无法正常关闭）。因此异步分派也重新解析 JWT。
+     */
+    @Override
+    protected boolean shouldNotFilterAsyncDispatch()
+    {
+        return false;
+    }
+
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException

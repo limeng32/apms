@@ -29,4 +29,20 @@
              #{intent}, #{actionJson}, #{provider}, #{status}, #{errorMsg}, NOW())
     </insert>
 
+    <select id="selectByMessageId" resultMap="ApmsAssistantLogResult">
+        SELECT id, session_id, message_id, user_id, user_name, question, answer,
+               intent, action_json, provider, status, error_msg, create_time
+          FROM apms_assistant_log
+         WHERE message_id = #{messageId}
+         LIMIT 1
+    </select>
+
+    <update id="updateStatusIfCurrent">
+        UPDATE apms_assistant_log
+           SET status = #{next},
+               error_msg = #{errorMsg}
+         WHERE message_id = #{messageId}
+           AND status = #{expected}
+    </update>
+
 </mapper>
