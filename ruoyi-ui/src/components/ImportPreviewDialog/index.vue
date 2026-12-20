@@ -228,6 +228,12 @@ const effectiveForm = computed(() => {
 const hasTask = computed(() => !!effectiveForm.value.taskId)
 
 function open() {
+  // 已在选择文件、预览校验或提交结果页时，重新 open 会清空用户的文件和预览数据。
+  // 包括 RPA 在内的重复打开请求必须中止，原状态保持不变。
+  if (visible.value) {
+    proxy.$modal.msgWarning('请先完成或关闭当前导入操作，重复打开不会清空已选择的文件和预览数据')
+    return { ok: false, reason: 'dialog-already-open' }
+  }
   visible.value = true
   step.value = 1
   resetState()

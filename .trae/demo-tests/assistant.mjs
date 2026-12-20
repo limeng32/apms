@@ -325,6 +325,11 @@ await test('actionRegistry：注册/重复注册/注销/未知键/无参执行/�
   const failed = await registry.runRpaAction('boom')
   assert.equal(failed.ok, false)
   assert.equal(failed.reason, 'handler-error')
+
+  registry.registerRpaAction('occupied', () => ({ ok: false, reason: 'dialog-already-open' }))
+  assert.deepEqual(await registry.runRpaAction('occupied'),
+    { ok: false, reason: 'dialog-already-open' },
+    '业务处理器必须能否决重复初始化，不能被注册表改写成 opened')
   registry.clearRpaActions()
 })
 
@@ -446,6 +451,65 @@ await test('report-generate-dialog 经注册表打开，零载荷且不触发生
   registry.clearRpaActions()
 })
 
+await test('三个受控弹窗占用时执行器返回 dialog-already-open，不伪报 opened', async () => {
+  for (const [path, dialogKey] of [
+    ['/athletes/roster', 'athlete-add-dialog'],
+    ['/testings/dispatch', 'result-import-dialog'],
+    ['/analytics/report-center', 'report-generate-dialog']
+  ]) {
+    registry.clearRpaActions()
+    let resets = 0
+    registry.registerRpaAction(dialogKey, () => {
+      resets += 1
+      return { ok: false, reason: 'dialog-already-open' }
+    })
+    const ctx = actionContext(path)
+    ctx.router.resolve = () => ({ matched: [{ name: 'Host', path }], name: 'Host' })
+    const result = await actionsWithRegistry.runAction({
+      type: 'openDialog', path, dialogKey, confirm: true
+    }, ctx)
+    assert.equal(result.ok, false, dialogKey)
+    assert.equal(result.reason, 'dialog-already-open', dialogKey)
+    assert.equal(resets, 1, `${dialogKey} 只调用一次占用检查，不重试重置`)
+  }
+  registry.clearRpaActions()
+})
+
+await test('三个业务 RPA 入口都先检查已有弹窗；普通新增/生成/导入仍可打开', async () => {
+  const fs = await import('node:fs/promises')
+  const sources = [
+    {
+      file: `${UI}/src/views/apms/athlete/index.vue`,
+      handler: 'rpaAddDialogHandler', state: 'open.value', reset: 'handleAdd()',
+      normal: 'return handleAdd()'
+    },
+    {
+      file: `${UI}/src/views/apms/report/index.vue`,
+      handler: 'rpaGenerateDialogHandler', state: 'showGenDialog.value', reset: 'openGen()',
+      normal: 'return openGen()'
+    },
+    {
+      file: `${UI}/src/components/ImportPreviewDialog/index.vue`,
+      handler: 'function open()', state: 'visible.value', reset: 'resetState()',
+      normal: null
+    }
+  ]
+  for (const item of sources) {
+    const source = await fs.readFile(item.file, 'utf8')
+    const start = source.indexOf(item.handler)
+    assert.ok(start >= 0, `${item.file}: 未找到 ${item.handler}`)
+    const end = source.indexOf(item.handler.startsWith('const ') ? '\n}' : '\nfunction ', start + item.handler.length)
+    const body = source.slice(start, end > start ? end : start + 1400)
+    const guardAt = body.indexOf(`if (${item.state})`)
+    const resetAt = body.indexOf(item.reset)
+    assert.ok(guardAt >= 0, `${item.file}: 缺少 ${item.state} 占用检查`)
+    assert.ok(guardAt < resetAt, `${item.file}: 必须先检查再重置`)
+    assert.match(body, /dialog-already-open/)
+    assert.match(body, /msgWarning/)
+    if (item.normal) assert.ok(body.includes(item.normal), `${item.file}: 空闲时仍走原打开逻辑`)
+  }
+})
+
 await test('isActionFinished：七个锁定态，空态/awaiting-confirm/running 不锁定', () => {
   for (const s of ['opened', 'cancelled', 'failed', 'no-perm', 'navigated', 'highlighted', 'interrupted']) {
     assert.equal(actionsPure.isActionFinished(s), true, `${s} 应锁定`)
@@ -475,12 +539,13 @@ await test('session payload v2：sessionId/actionState/messageId/原属会话往
   const sid = '11111111-1111-4111-8111-111111111111'
   const ok = session.saveAssistantSession(7, sid, [{
     id: 'm1', role: 'assistant', fullText: 'hi', action: { type: 'openDialog' },
-    actionState: 'opened', messageId: 'srv-1', createdAt: 1
+    actionState: 'opened', doneReceived: true, messageId: 'srv-1', createdAt: 1
   }])
   assert.equal(ok, true)
   const loaded = session.loadAssistantSession(7)
   assert.equal(loaded.sessionId, sid)
   assert.equal(loaded.messages[0].actionState, 'opened')
+  assert.equal(loaded.messages[0].doneReceived, true)
   assert.equal(loaded.messages[0].messageId, 'srv-1')
   assert.equal(loaded.messages[0].sessionId, sid)
 
@@ -635,7 +700,7 @@ function installControllableStorage() {
 function dialogMessage(overrides = {}) {
   return {
     id: 'local1', role: 'assistant', text: '', fullText: '', visibleLength: 0,
-    pending: false, streamEnded: true, stopped: false, error: '', intent: '',
+    pending: false, streamEnded: true, doneReceived: true, stopped: false, error: '', intent: '',
     action: { type: 'openDialog', path: '/athletes/roster', dialogKey: 'athlete-add-dialog' },
     actionState: 'awaiting-confirm', messageId: 'srv-1', sessionId: '', actionError: '',
     createdAt: 1, ...overrides
@@ -839,6 +904,28 @@ await test('openDialog 执行器返回 no-perm：锁定无权限终态并发送�
   globalThis.__runActionHandler = null
 })
 
+await test('弹窗已占用：failed + dialog-already-open，合法 failed 回执且不关闭助手', async () => {
+  installControllableStorage()
+  globalThis.__runCalls = []
+  globalThis.__feedbackCalls = []
+  globalThis.__runActionHandler = async () => ({ ok: false, reason: 'dialog-already-open' })
+  setActivePinia(createPinia())
+  const store = useStore()
+  await store.initialize()
+  store.open = true
+  const msg = dialogMessage({ id: 'dialog-occupied', messageId: 'srv-dialog-occupied' })
+  store.messages.push(msg)
+
+  await store.confirmAction(msg)
+  assert.equal(msg.actionState, 'failed')
+  assert.equal(msg.actionError, 'dialog-already-open')
+  assert.equal(store.open, true, '助手应保留，用户可看到先完成当前操作的提示')
+  assert.equal(globalThis.__feedbackCalls.length, 1)
+  assert.equal(globalThis.__feedbackCalls[0].result, 'failed')
+  assert.equal(globalThis.__feedbackCalls[0].errorMsg, 'dialog-already-open')
+  globalThis.__runActionHandler = null
+})
+
 await test('navigate：running 落盘失败仍执行（只读放行），终态为 navigated', async () => {
   installControllableStorage()
   globalThis.__runCalls = []
@@ -1029,11 +1116,13 @@ await test('SSE 写入响应式代理：action 到达后 computed 立即失效�
   store.stopTyping()
 })
 
-await test('SSE 无 done/error 直接 EOF：解除 loading/pending 并保留可确认动作，不永久等待', async () => {
+await test('SSE 无 done/error 直接 EOF：解除等待并锁定未确认 openDialog，Store 拒绝执行/取消', async () => {
   installControllableStorage()
+  globalThis.__runCalls = []
+  globalThis.__feedbackCalls = []
   const streamImpl = `
     onEvent('meta', { messageId: 'srv-eof' });
-    onEvent('delta', { text: '指引' });
+    onEvent('delta', { text: '手动操作指引' });
     onEvent('action', {
       type: 'openDialog', path: '/athletes/roster', label: '打开新建运动员档案弹窗',
       dialogKey: 'athlete-add-dialog', confirm: true
@@ -1045,12 +1134,118 @@ await test('SSE 无 done/error 直接 EOF：解除 loading/pending 并保留可�
   await store.send('怎么新增运动员')
   const reply = store.messages[1]
   assert.equal(reply.streamEnded, true)
+  assert.equal(reply.doneReceived, false)
   assert.equal(reply.pending, false)
   assert.equal(store.loading, false)
   assert.match(reply.error, /响应中断/)
-  assert.equal(reply.actionState, 'awaiting-confirm', '已收到的受控动作不应因 EOF 被抹掉')
-  assert.equal(reply.messageId, 'srv-eof')
+  assert.equal(reply.fullText, '手动操作指引', '保留正文与手动操作指引')
+  assert.equal(reply.actionState, 'interrupted')
+  assert.equal(store.canConfirmDialog(reply), false)
+  assert.equal(await store.confirmAction(reply), undefined)
+  store.cancelAction(reply)
+  assert.equal(globalThis.__runCalls.length, 0, '不得打开受控弹窗')
+  assert.equal(globalThis.__feedbackCalls.length, 0, '流失效不是用户执行决策，不伪造回执')
+  assert.equal(reply.actionState, 'interrupted')
+  const saved = JSON.parse(globalThis.sessionStorage.getItem('apms_assistant_session'))
+  assert.equal(saved.messages.at(-1).doneReceived, false)
+  assert.equal(saved.messages.at(-1).actionState, 'interrupted')
   store.stopTyping()
+})
+
+await test('AUDIT_UNAVAILABLE error 与 done 前主动 stop 均锁定 openDialog；navigate 仍可执行', async () => {
+  for (const kind of ['error', 'stop']) {
+    installControllableStorage()
+    globalThis.__runCalls = []
+    globalThis.__feedbackCalls = []
+    const streamImpl = kind === 'error' ? `
+      onEvent('meta', { messageId: 'srv-audit' });
+      onEvent('delta', { text: '审计不可用指引' });
+      onEvent('action', { type: 'openDialog', dialogKey: 'report-generate-dialog', path: '/analytics/report-center' });
+      onEvent('error', { code: 'AUDIT_UNAVAILABLE', msg: '审计暂时不可用' });
+    ` : `
+      onEvent('meta', { messageId: 'srv-stop' });
+      onEvent('delta', { text: '停止前指引' });
+      onEvent('action', { type: 'openDialog', dialogKey: 'athlete-add-dialog', path: '/athletes/roster' });
+      await new Promise(resolve => { globalThis.__releaseStop = resolve });
+    `
+    const harness = await loadStoreHarness(actionsPureUrl, { streamImpl })
+    setActivePinia(createPinia())
+    const store = harness()
+    await store.initialize()
+    const sending = store.send('新增运动员')
+    if (kind === 'stop') {
+      await new Promise(resolve => setTimeout(resolve, 20))
+      store.stop()
+      globalThis.__releaseStop?.()
+    }
+    await sending
+    const reply = store.messages[1]
+    assert.equal(reply.doneReceived, false, kind)
+    assert.equal(reply.actionState, 'interrupted', kind)
+    assert.equal(store.canConfirmDialog(reply), false, kind)
+    await store.confirmAction(reply)
+    store.cancelAction(reply)
+    assert.equal(globalThis.__runCalls.length, 0, `${kind} 不得执行`)
+    assert.equal(globalThis.__feedbackCalls.length, 0, `${kind} 不产生回执`)
+    store.stopTyping()
+  }
+
+  installControllableStorage()
+  globalThis.__runCalls = []
+  const navStore = await loadStoreHarness(actionsPureUrl, { streamImpl: `
+    onEvent('action', { type: 'navigate', path: '/testings/combo-dispatch', tabKey: 'score' });
+    onEvent('error', { code: 'AUDIT_UNAVAILABLE', msg: '审计不可用' });
+  ` })
+  setActivePinia(createPinia())
+  const nav = navStore()
+  await nav.initialize()
+  await nav.send('组合评分')
+  const message = nav.messages[1]
+  assert.notEqual(message.actionState, 'interrupted', 'navigate 不套用受控动作锁定')
+  await nav.onActionClick(message)
+  assert.equal(globalThis.__runCalls.length, 1, '普通导航保持 M1 容错')
+  assert.equal(message.actionState, 'navigated')
+})
+
+await test('正常 done 后允许确认；仅停止打字展示不撤销资格', async () => {
+  installControllableStorage()
+  globalThis.__runCalls = []
+  globalThis.__feedbackCalls = []
+  const doneStore = await loadStoreHarness(actionsPureUrl, { streamImpl: `
+    onEvent('meta', { messageId: 'srv-done' });
+    onEvent('delta', { text: '正常指引' });
+    onEvent('action', { type: 'openDialog', dialogKey: 'athlete-add-dialog', path: '/athletes/roster' });
+    onEvent('done', { finishReason: 'stop' });
+  ` })
+  setActivePinia(createPinia())
+  const store = doneStore()
+  await store.initialize()
+  await store.send('新增运动员')
+  const reply = store.messages[1]
+  assert.equal(reply.doneReceived, true)
+  assert.equal(store.canConfirmDialog(reply), true)
+  const savedAtDone = JSON.parse(globalThis.sessionStorage.getItem('apms_assistant_session'))
+  assert.equal(savedAtDone.messages.at(-1).doneReceived, true, 'done 到达即落盘，不等打字机结束')
+  store.stop()
+  assert.equal(reply.actionState, 'awaiting-confirm')
+  await store.confirmAction(reply)
+  assert.equal(globalThis.__runCalls.length, 1)
+  assert.equal(reply.actionState, 'opened')
+})
+
+await test('旧会话中无 doneReceived 的未确认 openDialog 恢复即锁定；正常 done 历史仍可确认', async () => {
+  const map = installControllableStorage()
+  const sid = '11111111-1111-4111-8111-111111111111'
+  const base = { id: 'old', role: 'assistant', text: '指引', messageId: 'srv-old', actionState: 'awaiting-confirm', action: { type: 'openDialog', dialogKey: 'athlete-add-dialog' } }
+  map.set('apms_assistant_session', JSON.stringify({ owner: { mode: 'real', userId: '7' }, sessionId: sid, messages: [base, { ...base, id: 'done', messageId: 'srv-done', doneReceived: true }] }))
+  const legacyHarness = await loadStoreHarness(actionsPureUrl)
+  setActivePinia(createPinia())
+  const store = legacyHarness()
+  await store.initialize()
+  assert.equal(store.messages[0].actionState, 'interrupted')
+  assert.equal(store.canConfirmDialog(store.messages[0]), false)
+  assert.equal(store.messages[1].actionState, 'awaiting-confirm')
+  assert.equal(store.canConfirmDialog(store.messages[1]), true)
 })
 
 // ===== 空桩契约：src/ai-stub 必须与 src/ai/index.js 逐键同形，standard 构建主干才不会断 =====

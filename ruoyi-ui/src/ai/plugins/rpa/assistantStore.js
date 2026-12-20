@@ -20,6 +20,19 @@ const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f
 const FEEDBACK_BACKOFF_MS = [300, 1000, 3000]
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms))
 
+/**
+ * 流异常终止时，撤销尚未执行的受控动作确认资格。
+ * 已 opened/cancelled/failed/no-perm/running 的消息不改写；navigate 继续维持只读容错。
+ */
+function disableUnconfirmedDialog(message, reason = 'stream-interrupted') {
+  if (!message || message.action?.type !== 'openDialog' || message.doneReceived === true) return false
+  const state = message.actionState || ''
+  if (state !== '' && state !== 'awaiting-confirm') return false
+  message.actionState = 'interrupted'
+  message.actionError = reason
+  return true
+}
+
 function uuid() {
   const c = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined
   if (c && typeof c.randomUUID === 'function') return c.randomUUID()
@@ -45,6 +58,8 @@ function freshMessage(role, text) {
     visibleLength: role === 'user' ? text.length : 0,
     pending: role === 'assistant',
     streamEnded: role === 'user',
+    // 只有收到正常 done 才允许未执行的 openDialog 进入确认；EOF/error/abort 均为 false。
+    doneReceived: role === 'user',
     stopped: false,
     error: '',
     intent: '',
@@ -95,26 +110,35 @@ const useAssistantStore = defineStore('assistant', {
       if (stored.sessionId && UUID_V4.test(stored.sessionId)) {
         this.sessionId = stored.sessionId
       }
-      this.messages = stored.messages.map(m => ({
-        id: m.id || uuid(),
-        role: m.role || 'assistant',
-        text: m.text || '',
-        fullText: m.text || '',
-        visibleLength: (m.text || '').length,
-        pending: false,
-        streamEnded: true,
-        stopped: false,
-        error: m.error || '',
-        intent: m.intent || '',
-        action: m.action || null,
-        // running 恢复即中断：锁定、不重放、不回执；存储原值不就地改写，下次 persist 自然落为 interrupted
-        actionState: m.actionState === 'running' ? 'interrupted' : (m.actionState || ''),
-        messageId: m.messageId || '',
-        // 消息原属会话：刷新后反馈必须用它，而非新生成的 store.sessionId（旧数据回退当前会话）
-        sessionId: m.sessionId || stored.sessionId || '',
-        actionError: m.actionError || '',
-        createdAt: m.createdAt || Date.now()
-      }))
+      this.messages = stored.messages.map(m => {
+        const actionState = m.actionState === 'running' ? 'interrupted' : (m.actionState || '')
+        const isUnconfirmedDialog = m.action?.type === 'openDialog'
+          && (actionState === '' || actionState === 'awaiting-confirm')
+        // 新会话才持久化 doneReceived；旧数据没有该标记。旧的未确认 openDialog 无法证明
+        // 收到过正常 done，一律按中断锁定，不能在升级/刷新后继续打开受控弹窗。
+        const doneReceived = m.doneReceived === true
+        return {
+          id: m.id || uuid(),
+          role: m.role || 'assistant',
+          text: m.text || '',
+          fullText: m.text || '',
+          visibleLength: (m.text || '').length,
+          pending: false,
+          streamEnded: true,
+          doneReceived,
+          stopped: false,
+          error: m.error || '',
+          intent: m.intent || '',
+          action: m.action || null,
+          // running 恢复即中断：锁定、不重放、不回执；异常流留下的未确认 openDialog 同样锁定。
+          actionState: isUnconfirmedDialog && !doneReceived ? 'interrupted' : actionState,
+          messageId: m.messageId || '',
+          // 消息原属会话：刷新后反馈必须用它，而非新生成的 store.sessionId（旧数据回退当前会话）
+          sessionId: m.sessionId || stored.sessionId || '',
+          actionError: m.actionError || '',
+          createdAt: m.createdAt || Date.now()
+        }
+      })
       if (!this.capabilityLoaded) await this.loadCapabilities()
       this.flushPendingFeedback()
     },
@@ -198,6 +222,8 @@ const useAssistantStore = defineStore('assistant', {
         if (!reply.streamEnded) {
           reply.error = '助手响应中断，请稍后重试'
           reply.streamEnded = true
+          reply.visibleLength = reply.fullText?.length || reply.visibleLength || 0
+          disableUnconfirmedDialog(reply)
           this.stopTyping()
           reply.pending = false
           this.loading = false
@@ -209,6 +235,8 @@ const useAssistantStore = defineStore('assistant', {
         } else {
           reply.error = (e && e.message) || '助手请求失败'
         }
+        reply.visibleLength = reply.fullText?.length || reply.visibleLength || 0
+        disableUnconfirmedDialog(reply, e?.name === 'AbortError' ? 'stream-stopped' : 'stream-interrupted')
         this.stopTyping()
         reply.pending = false
         reply.streamEnded = true
@@ -253,12 +281,17 @@ const useAssistantStore = defineStore('assistant', {
       }
       if (event === 'done') {
         message.streamEnded = true
+        message.doneReceived = true
+        // 打字机可能尚未播完；先持久化 done 凭证，避免此时刷新被旧会话迁移误锁。
+        this.persist()
         this.finishTypingIfDone(message)
         return
       }
       if (event === 'error') {
         message.error = data?.msg || '助手暂时不可用'
         message.streamEnded = true
+        message.visibleLength = message.fullText?.length || message.visibleLength || 0
+        disableUnconfirmedDialog(message, data?.code || 'stream-error')
         message.pending = false
         this.stopTyping()
         this.loading = false
@@ -314,6 +347,9 @@ const useAssistantStore = defineStore('assistant', {
       if (current) {
         current.stopped = true
         current.visibleLength = current.fullText.length
+        // done 已到达、仅打字机未播完时停止展示，不撤销后端已确认可审计的动作；
+        // done 前主动停止才使未确认 openDialog 失效。
+        disableUnconfirmedDialog(current, 'stream-stopped')
         current.pending = false
       }
       this.stopTyping()
@@ -347,10 +383,17 @@ const useAssistantStore = defineStore('assistant', {
       return this.executeAction(message)
     },
 
+    canConfirmDialog(message) {
+      return !!message
+        && message.action?.type === 'openDialog'
+        && message.doneReceived === true
+        && !isActionFinished(message.actionState)
+        && message.actionState !== 'running'
+    },
+
     async confirmAction(message) {
       const action = message && message.action
-      if (!action || action.type !== 'openDialog') return
-      if (isActionFinished(message.actionState) || message.actionState === 'running') return
+      if (!this.canConfirmDialog(message)) return
 
       this.actionSeq += 1
       const seq = this.actionSeq
@@ -395,9 +438,8 @@ const useAssistantStore = defineStore('assistant', {
     },
 
     cancelAction(message) {
-      const action = message && message.action
-      if (!action || action.type !== 'openDialog') return
-      if (isActionFinished(message.actionState) || message.actionState === 'running') return
+      if (!this.canConfirmDialog(message)) return
+      const action = message.action
       const actionUserId = String(useUserStore().id || '')
       this.setActionState(message, 'cancelled')
       this.reportFeedback(message, false, 'cancelled', '', actionUserId)

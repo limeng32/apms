@@ -500,7 +500,14 @@ function openGen() {
 }
 
 // RPA 受控动作：只打开重置后的生成弹窗，不选择对象、不点击「生成」
-const rpaGenerateDialogHandler = () => openGen()
+// 生成弹窗已打开时保留用户已选参数，禁止 RPA 再次 openGen() 清空。
+const rpaGenerateDialogHandler = () => {
+  if (showGenDialog.value) {
+    proxy.$modal.msgWarning('请先完成或关闭当前报告生成操作，助手不会重置已选参数')
+    return { ok: false, reason: 'dialog-already-open' }
+  }
+  return openGen()
+}
 onMounted(() => registerRpaAction('report-generate-dialog', rpaGenerateDialogHandler))
 onUnmounted(() => unregisterRpaAction('report-generate-dialog', rpaGenerateDialogHandler))
 

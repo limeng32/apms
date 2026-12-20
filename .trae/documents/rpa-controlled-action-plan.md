@@ -2,7 +2,7 @@
 
 > 文档类别：实施方案
 > 决策状态：已确认（范围三决策已于 2026-12-13 拍板，详细设计经 16 轮评审闭环）
-> 实现状态：第一批前后端代码与本地验收已完成；开发库 `apms-dev` 补丁已于 2026-12-19 由用户执行并核对，2026-12-20 幂等复跑通过；**36 项 Node 助手测试、58 项全量演示测试、23 项 Java 测试通过**。2026-12-20 已完成 super 与真实教练/测量员/队医三岗 UI 矩阵、no-perm、Slow 3G、503/429、待发队列、running 刷新、真实 sessionStorage 故障、真实 MySQL CHECK/insert/update 故障与 390px 触摸视口验收；修复清空会话未初始化、H5 输入框 13px、SSE 无 done/error 时永久 loading 三项缺陷，详见修订 27–28、§6.8–6.9。**按用户明确要求不再测试 UAT/生产，也未做真机与目标环境部署复验**。原 `rpa_assistant_plan.md` 的 M3 全量目标仍含“新增弹窗预填、触发导出”，本批未实现，故结论只能是“第一批受控动作本地验收通过”，**不能宣称原 M3 全量功能完成或全量验收通过**
+> 实现状态：第一批前后端代码与本地验收已完成；开发库 `apms-dev` 补丁已于 2026-12-19 由用户执行并核对，2026-12-20 幂等复跑通过；**42 项 Node 助手测试、58 项全量演示测试、23 项 Java 测试通过**。2026-12-20 已完成 super 与真实教练/测量员/队医三岗 UI 矩阵、no-perm、Slow 3G、503/429、待发队列、running 刷新、真实 sessionStorage 故障、真实 MySQL CHECK/insert/update 故障与 390px 触摸视口验收；修复清空会话未初始化、H5 输入框 13px、SSE 异常 EOF 永久 loading、异常后仍可确认受控动作及已有弹窗被 RPA 重置五项缺陷，详见修订 27–30、§6.8–6.11。**按用户明确要求不再测试 UAT/生产，也未做真机与目标环境部署复验**。原 `rpa_assistant_plan.md` 的 M3 全量目标仍含“新增弹窗预填、触发导出”，本批未实现，故结论只能是“第一批受控动作本地验收通过”，**不能宣称原 M3 全量功能完成或全量验收通过**
 > 适用范围：ruoyi-ai 的 rpa 插件（仅 apms-ai 线装配）、ruoyi-ui 双构建（standard 走空桩）
 > 依据：[rpa_assistant_plan.md](./rpa_assistant_plan.md) §1.5/§3.3/§5.5.6/§11、[edition_split_plan.md](./edition_split_plan.md) §3.6
 > 替代关系：本文是 rpa_assistant_plan.md 中 M3 里程碑的第一批落地设计；M1 协议与前端执行器保持兼容，不替代原文档
@@ -40,6 +40,8 @@
 > 26. **报告生成弹窗；requestExport 暂不具象化**：调研确认 APMS 业务页没有通用列表导出接口，现有 PDF 下载必须绑定具体 reportId，系统管理导出则直接下载，不能把“导出报告”无对象地映射为 `requestExport`。因此本轮只把语义明确的 `REPORT_GENERATE` 接入第三个 `openDialog`：`report-generate-dialog`，权限 `apms:report:generate`，沿用确认条、running 落盘、审计与反馈，不带 reportType/athleteId/taskId/deptId，不自动生成。无权限回退报告中心纯导航；`REPORT_DOWNLOAD`（含“导出报告”问法）仍只导航，避免误开生成弹窗。新增 4 项 Java 与 2 项 Node 测试，共 23 项 Java、34 项 Node；super 浏览器从其他路由进入后仅见空生成弹窗、无写请求，取消后关闭。见 §6.7。
 > 27. **自行验收发现并修复“清空会话后动作必被存储闸门拦截”**：真实助手面板首轮报告动作返回 `failed/state-persist-unavailable`，但 sessionStorage 可写。运行态取证为 `initialized=false`：`clear()` 调用 `resetSession(false)` 后该标志被清零，却只重载能力表，后续 `persist()` 因未初始化直接返回 false。修复为 `clear()` 在 reset 后 `await initialize()`，由同一初始化流程恢复当前账号 owner、sessionId、能力表与建议；新增“清空→再确认 openDialog”回归，Node 共 35 项。修复后真实面板 5 条主链路通过，详见 §6.8。该缺陷不涉及 SQL、协议、权限或审计结构。
 > 28. **真实专岗/网络/数据库/H5 验收与流 EOF 兜底**：用户明确授权继续验收后，由其在独立浏览器手工输入现有三岗密码（Agent 不接触密码/token），教练、测量员、队医各 4 条真实 UI 用例全部符合权限矩阵；教练确认时临时撤销 `athlete:add` 的 no-perm 路径通过。Slow 3G 5 轮、503→503→200、持续 503/429 入队后恢复、401/登出清理、FIFO 上限 10、running 刷新 interrupted、真实 sessionStorage 失败闸门均通过。`apms-dev` 四种合法/三种非法决策、processing/unknown 状态及补丁幂等通过；仅对 `M3ACCEPT` 问题生效的临时触发器验证 insert 抑制 openDialog、navigate 容错、update 三次重试与持续失败留 processing，完成后所有临时行/触发器/计数表清零。H5 390×844 发现输入框 13px（iOS 聚焦可能放大），仅在 ≤768px 改 16px。180s 真实超时加人工行锁场景暴露“连接 EOF 但无 done/error 时前端永久 loading”：`send()` 现在统一收尾，`assistantClient` 增加 195s 总超时与调用方 abort 区分；新增 EOF Node 回归，共 36 项。服务端 onTimeout 后追加 error 的尝试被既有状态机测试否决（超时夺权后不得再发事件），已完整撤回，Java 23/23 保持通过。按用户后续指示，UAT/生产不测试；无真机，390px 触摸模拟不等同 iPhone/Android 真机。详见 §6.9。
+> 29. **P1 修复：异常流之后不得确认未执行的 openDialog**：修订 28 的 EOF 收尾只解除 loading，仍保留 awaiting-confirm，且回归测试错误地要求“保留可确认动作”，与后端“审计未收敛则不发 done”的安全契约不一致。现新增 `doneReceived` 并随会话持久化：只有正常 `done` 才允许确认/取消；`error`（含 AUDIT_UNAVAILABLE）、无 done 的 EOF、网络异常、done 前用户停止均把未执行 openDialog 锁为客户端 `interrupted`，展开完整正文并提示手动操作，不伪造 cancelled/failed 回执；`confirmAction/cancelAction` 同步增加 Store 守卫，组件不再显示确认条。navigate 不要求 done，维持只读容错；done 已到、仅停止打字展示不撤销资格。旧会话缺少 doneReceived 的未确认 openDialog 恢复即锁定，已执行终态与 running→interrupted 语义不变。助手 Node 39/39、demo 58/58、Java 23/23；真实 MySQL update 故障下 AUDIT_UNAVAILABLE 显示禁用按钮、直接调用 Store 零弹窗/零回执，正常 done 报告动作仍 opened 且反馈 200。见 §6.10。
+> 30. **P1 修复：已有业务弹窗时禁止 RPA 重新初始化而清空未保存成果**：运动员新增/编辑共用 `open`，报告生成使用 `showGenDialog`，导入组件 `open()` 会清空 file/preview/result；原 RPA 处理器无条件调用，可能覆盖草稿、已选报告参数或已校验预览。现三个入口在可见弹窗已打开时直接返回 `{ ok:false, reason:'dialog-already-open' }` 并提示先完成当前操作，不调用 reset/openGen/resetState；空闲时原有打开行为不变。`runRpaAction` 识别处理器主动返回的失败，执行器据此落 `failed/dialog-already-open` 并发送合法 failed 回执，不再伪报 `opened`；助手保留打开并显示“未执行·已有弹窗”。Alt+A 本身不强制关闭业务弹窗，无需全局快捷键拦截。Node 42/42、demo 58/58、Java 23/23；真实浏览器确认运动员未保存姓名、报告“任务报告”类型及导入第 2 步测试预览均原样保留，零保存/生成/导入请求，关闭后正常新增和生成仍 opened。见 §6.11。
 
 ---
 
@@ -186,7 +188,7 @@ runRpaAction(key)                 // 未知键返回普通失败结果对象，�
 
 ### 4.5 二次确认交互与终态锁定（禁止模态框套模态框）
 
-- [AssistantMessage.vue](../../ruoyi-ui/src/ai/plugins/rpa/AssistantMessage.vue) 对 `confirm:true` 的动作渲染**面板内联确认条**：主按钮「确认执行」+ 次按钮「取消」，不使用 ElMessageBox；
+- [AssistantMessage.vue](../../ruoyi-ui/src/ai/plugins/rpa/AssistantMessage.vue) 对 `confirm:true` 的动作渲染**面板内联确认条**：主按钮「确认执行」+ 次按钮「取消」，不使用 ElMessageBox；**修订 29 起还必须满足 `doneReceived === true`**，异常流只保留禁用的动作按钮与手动指引；
 - 消息动作状态机：
   - 受控动作（`openDialog`）：`awaiting-confirm`（收到 action 事件的初始态）→ `running` → 终态 `opened` / `cancelled` / `failed` / `no-perm`；
   - 只读动作（M1 `navigate`）：空态（单击即执行）→ `running` → 终态 `navigated` / `highlighted` / `failed`；
@@ -198,11 +200,12 @@ runRpaAction(key)                 // 未知键返回普通失败结果对象，�
 - **终态锁定（修订点，修正初稿的失效断言）**：除空态、`awaiting-confirm`、`running` 外全部为锁定态。锁定态动作按钮一律 `disabled` 并展示状态文案（已打开/已取消/无权限·未执行/执行失败/已定位/已打开/执行中断），**同一会话内与刷新恢复后都不可再次执行**；store 的 `confirmAction/executeAction/cancelAction` 入口先做终态守卫再执行，UI 禁用只是第一道防线；
 - 这同时收紧 M1 既有行为：导航/高亮动作首次执行落终态后不再允许重复点击（原实现同会话内可重复触发），避免无审计约束的重复动作；
 - `navigate` 类只读动作仍单击即执行，不加确认条，也不产生动作回执（无确认环节）。
+- **已有业务弹窗占用保护（修订 30）**：三个 `openDialog` 的目标处理器发现对应弹窗已打开时，必须先提示并返回 `dialog-already-open`，不得再次 reset 表单、重置报告参数或清空导入文件/预览；执行器按 `failed` 落定并回执，助手显示“未执行·已有弹窗”。Alt+A 本身不拦截，因为呼出面板不会清空业务状态。
 - **`interrupted` 客户端内部状态（评审修订 7，不进数据库枚举）**：
-  - 来源唯一——`initialize()` 恢复会话时，若存储中的 `actionState === 'running'`，在内存中映射为 `interrupted`（存储里的原值不就地改写，下一次 persist 时自然落为 interrupted）；
-  - 语义：页面在动作执行期间被刷新/关闭，客户端无法证明弹窗是否真的打开；因此**禁止自动重放动作**，也**禁止冒充 opened/failed 上报服务端**——该消息不产生动作回执、不进 §4.6 待发队列，按钮锁定并显示「执行中断，请重新提问或手动操作」；
+  - 来源包括：`initialize()` 恢复会话时 `actionState === 'running'`（存储原值不就地改写，下一次 persist 自然落为 interrupted）；以及修订 29 起，未收到正常 `done` 即 error/EOF/网络异常/停止，或旧会话缺少 `doneReceived` 的未确认 openDialog；
+  - 语义：执行中刷新/关闭时无法证明弹窗是否打开；异常流则不具备后端审计成功收敛的 done 前提。两类情况都**禁止自动重放或手动确认执行**，也**禁止冒充 opened/cancelled/failed 上报**——不产生动作回执、不进 §4.6 待发队列，按钮锁定并显示「未执行·已中断」及手动操作提示；
   - `interrupted` 纳入 `isActionFinished()` 锁定集合，但与四个 DB 终态严格区分：它只存在于前端 actionState，反馈 DTO 的 result 枚举不接受该值；
-  - `awaiting-confirm` 不属于中断：用户尚未决策，恢复后仍可正常确认/取消（此时消息审计行已由 §5.3.4 保证提交，回执链路有效）。
+  - `awaiting-confirm` 只有在 `doneReceived === true` 时才可确认/取消；正常 done 的历史消息在刷新后仍可决策。旧数据没有该标记，无法证明收到过 done，未确认 openDialog 一律按 `interrupted` 恢复。
 
 ### 4.6 动作反馈上报：有界重试 + 尽力而为的待发队列
 
@@ -281,7 +284,7 @@ M1 的 `persist()` 只在流结束/停止/异常时调用，动作执行路径�
 
 | actionState | 触发时机 | 持久化要求 |
 |---|---|---|
-| `awaiting-confirm` | 收到 action 事件、消息流 `done` 后 | 随消息完成的既有 persist 落盘（消息体含 action 与该状态） |
+| `awaiting-confirm` | 收到 action 事件后先展示；仅当消息流正常 `done`（`doneReceived=true`）才开放确认/取消（修订 29） | 随消息完成的既有 persist 落盘（消息体含 action、该状态与 doneReceived）；异常终止先改 `interrupted` 再落盘 |
 | `running` | 用户确认后、调用执行器**之前** | **先置 running 并立即 persist，再执行**；persist 结果是 openDialog 的执行闸门（见纪律 3），保证正常情况下刷新瞬间存储里一定是 running，恢复才能识别为 interrupted |
 | `opened` | 执行器返回成功后 | 立即 persist，随后发起反馈上报 |
 | `cancelled` | 用户点取消后 | 立即 persist，随后发起反馈上报 |
@@ -923,10 +926,10 @@ mvn -pl ruoyi-ai -Dtest=AssistantStreamServiceTest test
 
 - **390×844 触摸视口 PASS**：面板、确认条、报告弹窗的 `documentElement.scrollWidth-innerWidth` 均为 0；弹窗 366px 宽、完整位于视口，overlay 父节点为 BODY；弹窗取消、助手头部右滑关闭成功，无运行时异常。截图仅存于 `/tmp/apms-m3-accept/`（临时验收证据，非交付资产）。
 - **H5 修复**：发现 `.as-input` 仍为 13px，已在 `@media (max-width:768px)` 改为 16px，复测生效；桌面字号不变。未声称 iPhone/Android 真机触摸、键盘和返回手势已验。
-- **EOF 缺陷（FAIL→FIXED）**：首次真实 180s+人工行锁场景，220s 后仍 loading/pending。根因包含“parseSse 正常 EOF 但没有 done/error 时 send() 不收尾”。修复后，真实 Fetch 注入 `meta/delta/action` 后直接 EOF：立即 `streamEnded=true/pending=false/loading=false`，显示“助手响应中断，请稍后重试”，错误落盘，已收到的确认条保留；同一真实慢锁场景复测约 190s EOF 后解除等待。
+- **EOF 缺陷（FAIL→PARTIALLY FIXED，修订 29 完成安全收口）**：首次真实 180s+人工行锁场景，220s 后仍 loading/pending。根因包含“parseSse 正常 EOF 但没有 done/error 时 send() 不收尾”。修订 28 修复了永久 loading，但错误地保留可确认动作；该结论已被修订 29 推翻。当前行为是 EOF 后解除等待、展开正文，并把未执行 openDialog 锁为 `interrupted`、禁止确认/取消；详见 §6.10。
 - **195s 客户端总超时**：`assistantClient` 将调用方 AbortSignal 与内部超时合并，区分用户停止（AbortError）和超时（AssistantError TIMEOUT），finally 清理定时器/监听。该路径经过编译与代码复核，未单独等待 195s，也未制造“心跳仍流动”的半开连接，故定时器触发与真实代理半开均记 NOT_COVERED；EOF 收尾本身已有 Node 与真实浏览器回归。
 - **服务端不变量**：曾尝试 onTimeout 时 best-effort 发 error，6 项既有 Java 测试失败，因为超时夺权后不得再发 action/done/其他事件；已完整撤回，最终 `AssistantStreamService.java` 无差异，Java 23/23 通过。
-- **自动化/构建 PASS**：Node 助手 **36/36**、全量 demo **58/58**、Java **23/23**；`build:ai` 与 `build:standard` 串行成功；standard 产物对 AI 端点、回执与四个动作/页签 key 零命中；GetDiagnostics 0、Markdown 命名 0 违规、`git diff --check` 通过。最终一次构建为 standard，不能直接当作 AI 包部署。
+- **当时自动化/构建 PASS（修订 28 历史记录；其中 EOF“保留可确认动作”的断言已由修订 29 推翻）**：Node 助手 **36/36**、全量 demo **58/58**、Java **23/23**；`build:ai` 与 `build:standard` 串行成功；standard 产物对 AI 端点、回执与四个动作/页签 key 零命中；GetDiagnostics 0、Markdown 命名 0 违规、`git diff --check` 通过。最终一次构建为 standard，不能直接当作 AI 包部署。
 - **按用户要求排除**：不再测试 UAT/prod，不执行部署、不做目标环境登录/网关/nginx/SSE 复验；未做真机。本地 production dist 仅完成编译与 standard 泄漏检查，未做浏览器运行冒烟（用户取消该步骤，未停止 dev 进程）。
 
 #### 6.9.5 最终范围判定
@@ -937,6 +940,65 @@ mvn -pl ruoyi-ai -Dtest=AssistantStreamServiceTest test
 | 原 M3 总计划：“打开新增弹窗并预填、触发导出” | **NOT COMPLETE / NOT ACCEPTED**：prefill 与 requestExport 仍在 §九后续批次，未实现；不能用第一批 PASS 替代 |
 | 目标环境与真机 | **EXCLUDED BY USER / NOT COVERED**：UAT/prod 按用户指示不测；真机未测 |
 | M2 数据问答、M4 公有云 LLM | **NOT IN SCOPE** |
+
+### 6.10 2026-12-20 P1：异常 SSE 后禁止确认受控动作
+
+#### 问题与策略对齐
+
+后端只有在受控动作审计成功收敛后才发送 `done`；`AUDIT_UNAVAILABLE`、超时、断连等异常不具备正常 done 的审计前提。修订 28 之前及 EOF 兜底之后，前端都只把 `pending` 置 false，却保留 `awaiting-confirm`，导致异常流仍可打开弹窗。修订 28 新增的 EOF 测试甚至明确要求“保留可确认动作”，属于错误验收口径。
+
+本轮不修改后端协议，统一前端契约：
+
+| 流/消息状态 | openDialog | navigate |
+|---|---|---|
+| 收到正常 `done` | `doneReceived=true`，允许确认/取消 | 可单击执行 |
+| `error`（含 AUDIT_UNAVAILABLE） | 未执行者立即 `interrupted`，无确认条、按钮 disabled | 保留按钮，按 M1 容错 |
+| 无 done/error 的 EOF、网络异常 | 同上 | 保留按钮 |
+| done 前用户 `stop()` / AbortError | 同上 | 保留按钮 |
+| done 已到，仅停止打字展示 | 不撤销确认资格 | 可执行 |
+| 已 running/opened/cancelled/failed/no-perm | 不被异常收尾覆盖 | 不适用 |
+| 刷新后 `running` | 原 `interrupted`，不重放、不回执 | 同左 |
+| 旧会话无 `doneReceived` 的 awaiting-confirm | 无法证明正常 done，恢复为 `interrupted` | 不增加门槛 |
+
+#### 实现与证据
+
+- `assistantStore.js`：新增消息级 `doneReceived`，仅 `done` 事件置 true 并立即 persist（不等打字机播完）；新增 `disableUnconfirmedDialog()` 统一处理 error/EOF/catch/stop；新增 `canConfirmDialog()` 并由 `confirmAction/cancelAction` 强制调用，UI 隐藏不是唯一防线。异常时展开完整 `fullText`，保留手动操作指引。
+- `assistantSession.js`：持久化 `doneReceived`，防止刷新后重新出现可确认状态；不新增 SQL、接口字段或审计 result。`interrupted` 仍是纯客户端状态，不发送 action-feedback。
+- `AssistantMessage.vue`：确认条增加 `doneReceived` 条件；锁定按钮显示「未执行·已中断」，提示按指引手动操作或重新提问。
+- Node：39/39。覆盖 EOF 后 Store 拒绝 confirm/cancel、AUDIT_UNAVAILABLE、done 前 stop、navigate 容错、正常 done 后停止打字仍可确认、旧会话迁移，以及 doneReceived 持久化；全量 demo 58/58、Java 23/23。
+- 真实浏览器 + 真实 MySQL update 故障：messageId `120fb2fc-f241-4658-881d-2ce975b61733` 收到 `AUDIT_UNAVAILABLE`，`doneReceived=false/actionState=interrupted`，确认条 0、按钮 disabled、正文 106 字完整；直接调用 `confirmAction/cancelAction` 后仍 interrupted，弹窗 0、action-feedback 0；sessionStorage 同步。
+- 正常链路：messageId `4b31b1c5-ec6a-4cf5-bb6a-90b7fb00a427` 为 `doneReceived=true`，真实点击确认后 `opened`、报告弹窗出现、反馈 HTTP 200。
+- `build:ai`、`build:standard` 串行通过，GetDiagnostics 0。临时 `M3ACCEPT_FAIL_UPDATE` 触发器已删除，未留下验收数据。
+
+### 6.11 2026-12-20 P1：RPA 不得覆盖已有弹窗中的未保存成果
+
+#### 风险与边界
+
+Alt+A 只切换助手面板，不关闭业务弹窗，因此无需也不应全局禁用快捷键。真正危险的是确认 `openDialog` 后，页面处理器无条件重新初始化：
+
+| 入口 | 打开状态 | 原重复调用后果 |
+|---|---|---|
+| `athlete-add-dialog` | 运动员新增/编辑共用 `open` | `handleAdd() → reset()` 清空当前新增或编辑表单 |
+| `report-generate-dialog` | `showGenDialog` | `openGen()` 将报告类型和已选对象恢复默认 |
+| `result-import-dialog` | `ImportPreviewDialog.visible` | `open() → resetState()` 清空文件、预览、覆盖选项和结果 |
+
+本轮按用户指定的最小方案，只阻止“已有弹窗时再次初始化”，不新增通用 dirty diff、强制关闭确认或自动保存。普通列表按钮的既有行为不变；未保存内容是否允许由用户手动放弃，仍由原页面逻辑决定。
+
+#### 行为契约
+
+1. 三个 RPA 入口在对应弹窗已打开时返回 `{ ok:false, reason:'dialog-already-open' }`，并提示先完成或关闭当前操作；不执行 reset、`Object.assign(genForm)`、`resetState()`，也不发起保存、生成、解析或提交。
+2. `actionRegistry.runRpaAction()` 保留未返回失败对象的既有处理器成功语义，同时识别 `{ ok:false }`；`runOpenDialog` 原样传递 reason。
+3. Store 将该情况落为既有 `failed` 终态、`actionError=dialog-already-open`，发送合法 `confirmed=true/result=failed` 回执（`errorMsg` 为自由文本，无需改库或协议枚举），不关闭助手。
+4. `AssistantMessage.vue` 显示「未执行·已有弹窗」和“未保存内容已保留”的明确提示；不会误报 `opened`。
+5. 弹窗关闭后再次确认 RPA 动作，仍走原有空白打开流程；不影响路由、页签、权限、doneReceived 和 navigate 容错。
+
+#### 验证证据
+
+- Node **42/42**：新增处理器主动拒绝、三 key 执行器 reason 透传、三个源码入口先检查后重置、Store failed 状态/回执且助手不关闭；全量 demo **58/58**、Java **23/23**。
+- 运动员真实浏览器：编辑现有档案并输入“P1未保存草稿”，Alt+A → 确认 RPA 新增后仍为原编辑弹窗、姓名不变、仅一个可见业务弹窗、零 `/apms/athlete` 非 GET；助手显示未执行·已有弹窗。取消后 RPA 新增成功，空白姓名。
+- 报告真实浏览器：打开生成弹窗并切到“任务报告”，重复 RPA 后类型保持“任务报告”，零生成 POST；取消后 RPA 正常打开并重置为“单人综合”。
+- 导入真实组件：通过 `setupState` 放入明确标记的测试文件对象与第 2 步预览行（lineNo 991，**非真实上传/解析结果**），重复 RPA 后仍为第 2 步，文件名、行号、预览表格均不变，零 import 非 GET；随后通过右上角 X 关闭且未提交，再次普通打开恢复第 1 步。
+- `build:ai`、`build:standard` 串行通过，GetDiagnostics 0；未修改后端、SQL 或权限。
 
 ---
 
@@ -964,12 +1026,12 @@ mvn -pl ruoyi-ai -Dtest=AssistantStreamServiceTest test
 2. `src/ai/index.js`、`src/ai-stub/index.js`：透出注册 API，空桩同形
 3. `assistantActions.js`：`runOpenDialog` 序列、页签白名单、`isActionFinished()` 锁定集合（含 interrupted）与纯函数
 4. `assistantSession.js`：payload v2——持久化 sessionId/actionState/messageId，load 返回形态改 `{ sessionId, messages }`，兼容旧 payload；`saveAssistantSession` 改返回 boolean；另增待发反馈队列（独立 storage 键、owner 校验、上限 10、FIFO）
-5. `assistantStore.js`：确认/取消/执行状态机（含终态守卫）、`setActionState()` 统一转换入口并返回 persist 结果（赋值即 persist，running 先落盘后执行；openDialog 落盘失败中止、navigate 放行）、initialize 将 running 映射为 interrupted、反馈上报与待发队列冲刷；`send()` 在 push 后使用 reactive proxy，保证 SSE 动作变更驱动渲染（修订 22）；`clear()` 清空后重新 initialize，避免 initialized=false 导致后续动作被存储闸门误拦截（修订 27）；流返回但无 done/error 时统一标记中断并解除 loading，避免异常 EOF 永久等待（修订 28）
+5. `assistantStore.js`：确认/取消/执行状态机（含终态守卫）、`setActionState()` 统一转换入口并返回 persist 结果（赋值即 persist，running 先落盘后执行；openDialog 落盘失败中止、navigate 放行）、initialize 将 running 映射为 interrupted、反馈上报与待发队列冲刷；`send()` 在 push 后使用 reactive proxy，保证 SSE 动作变更驱动渲染（修订 22）；`clear()` 清空后重新 initialize，避免 initialized=false 导致后续动作被存储闸门误拦截（修订 27）；流返回但无 done/error 时统一解除 loading（修订 28）；`doneReceived` 作为 openDialog 确认/取消的必要条件，error/EOF/stop 时锁定未执行动作且 navigate 不受影响（修订 29）
 6. `AssistantMessage.vue`：内联确认条、锁定态按钮禁用与状态文案（含「执行中断」）
 7. `assistantClient.js`：`postActionFeedback`（demo 短路；缺 messageId 的历史消息跳过上报；400 不重试、404/429/5xx/网络错误有界退避重试 3 次）；`streamChat` 增加 195s 总超时、调用方 abort 区分及统一监听器/定时器清理（修订 28）
 8. `assistantDemo.js`：新动作同构，含 COMBO_SCORE 只读 score 导航与 REPORT_GENERATE 空弹窗（修订 25–26）
-9. `views/apms/athlete/index.vue`、`views/apms/dispatch/index.vue`、`views/apms/testResult/index.vue`：注册/注销；`views/apms/comboDispatch/index.vue` 增加 score 页签注册；`views/apms/report/index.vue` 增加 report-generate-dialog 注册（修订 26）
-10. `.trae/demo-tests/assistant.mjs`：新增用例（持久化往返、写入时机 spy、running→interrupted 恢复、重试分类、待发队列、SSE reactive effect 失效回归、跨账号在途动作隔离、同账号清空审计、no-perm 契约、页签与报告弹窗执行器、清空会话后重新初始化、无 done/error 的 EOF 收尾回归，共 36 项）
+9. `views/apms/athlete/index.vue`、`views/apms/dispatch/index.vue`、`views/apms/testResult/index.vue`：注册/注销；`views/apms/comboDispatch/index.vue` 增加 score 页签注册；`views/apms/report/index.vue` 增加 report-generate-dialog 注册（修订 26）；运动员/报告 RPA 入口增加已打开保护，`components/ImportPreviewDialog/index.vue` 的 `open()` 对所有重复打开请求保留现有文件与预览（修订 30）
+10. `.trae/demo-tests/assistant.mjs`：新增用例（持久化往返、写入时机 spy、running→interrupted 恢复、重试分类、待发队列、SSE reactive effect 失效回归、跨账号在途动作隔离、同账号清空审计、no-perm 契约、页签与报告弹窗执行器、清空会话后重新初始化、无 done/error 的 EOF 收尾、AUDIT_UNAVAILABLE/stop 锁定、navigate 容错、done 后停止展示、旧会话迁移与弹窗占用拒绝回归，共 42 项）
 11. `.trae/INDEX.md`：登记本文档入口
 
 ---

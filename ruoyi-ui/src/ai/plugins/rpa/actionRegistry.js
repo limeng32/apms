@@ -66,13 +66,22 @@ export function waitRpaAction(key, { timeoutMs = 5000, isCancelled } = {}) {
 
 /**
  * 执行处理器（零参）。未知键/同步或异步异常统一转为失败结果，不抛未捕获异常。
- * @returns {Promise<{ok:boolean, reason?:string}>}
+ * 处理器可返回 { ok:false, reason } 主动拒绝执行（例如弹窗已占用，拒绝重置表单）；
+ * 未返回失败对象的既有处理器仍按成功处理。
+ * @returns {Promise<{ok:boolean, reason?:string, error?:string}>}
  */
 export async function runRpaAction(key) {
   const handler = handlers.get(key)
   if (!handler) return { ok: false, reason: 'handler-not-found' }
   try {
-    await handler()
+    const result = await handler()
+    if (result && result.ok === false) {
+      return {
+        ok: false,
+        reason: result.reason || 'action-rejected',
+        ...(result.error ? { error: result.error } : {})
+      }
+    }
     return { ok: true }
   } catch (e) {
     return { ok: false, reason: 'handler-error', error: (e && e.message) || String(e) }

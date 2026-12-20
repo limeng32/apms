@@ -35,7 +35,7 @@
 | [batch_import_plan](./documents/batch_import_plan.md) | **implemented（主体）**：两阶段导入；安全/幂等边界仍须代码审查 |
 | [dashboard_bigscreen_plan](./documents/dashboard_bigscreen_plan.md) | **implemented（主体）**：数据驾驶舱大屏门面 |
 | [rpa_assistant_plan](./documents/rpa_assistant_plan.md) | **implemented M1**：正文保留旧端点历史，顶部迁移说明优先 |
-| [rpa_controlled_action_plan](./documents/rpa-controlled-action-plan.md) | **第一批受控动作本地验收通过；原 M3 全量未完成（2026-12-20，修订 28）**：36 项助手 Node、58 项 demo、23 项 Java 通过；super+教练/测量员/队医 12 条 UI 矩阵、no-perm、Slow 3G、503/429 队列、真实 MySQL 故障/CHECK、running 刷新、存储故障与 390px 视口已验；修复 clear 未初始化、H5 13px、SSE 无终止 EOF 永久 loading。UAT/prod 按用户要求不测，真机/代理半开未覆盖；prefill 与 requestExport 仍未实现，不能签原 M3 全量通过。详见 §6.8–6.9、§九 |
+| [rpa_controlled_action_plan](./documents/rpa-controlled-action-plan.md) | **第一批受控动作本地验收通过；原 M3 全量未完成（2026-12-20，修订 30）**：42 项助手 Node、58 项 demo、23 项 Java 通过；三岗/网络/MySQL/刷新/H5 已验。P1 已修：异常流须 done 后才能确认；已有运动员/报告/导入弹窗时 RPA 拒绝重复初始化并保留草稿、参数和预览，落 failed/dialog-already-open，不误报 opened。UAT/prod 不测；prefill 与 requestExport 未实现，不能签原 M3 全量通过。详见 §6.8–6.11、§九 |
 | [edition_split_plan](./documents/edition_split_plan.md) | **implemented（主要链路）**：Standard/AI 双构建；部署实测另行验收 |
 | [trial_demo_plan](./documents/trial_demo_plan.md) | **已实现代码、待按文档执行目标环境验收**：退出到正式站 `/` |
 | [designer_undo_import_plan](./documents/designer_undo_import_plan.md) | **approved? 否：待批**；不能据此认定 Undo/Redo 已实现 |

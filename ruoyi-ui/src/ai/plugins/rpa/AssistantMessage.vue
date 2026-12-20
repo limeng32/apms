@@ -5,7 +5,7 @@
       <div v-if="message.error" class="as-error">{{ message.error }}</div>
       <div v-if="showAction" class="as-action">
         <!-- 受控动作：面板内联二次确认，禁止 ElMessageBox / 新 dialog 套娃 -->
-        <div v-if="isDialog && awaitingConfirm" class="as-confirm">
+        <div v-if="isDialog && canConfirm && awaitingConfirm" class="as-confirm">
           <span class="as-confirm-tip">确认后为你打开弹窗，不会自动提交</span>
           <span class="as-confirm-btns">
             <button type="button" class="as-action-btn as-action-primary"
@@ -55,7 +55,7 @@ const STATE_TEXT = {
   'no-perm': '无权限·未执行',
   navigated: '已打开',
   highlighted: '已定位',
-  interrupted: '执行中断'
+  interrupted: '未执行·已中断'
 }
 
 const visibleText = computed(() => {
@@ -77,22 +77,37 @@ const showAction = computed(() => {
 
 const isDialog = computed(() => props.message?.action?.type === 'openDialog')
 
+// 后端只有在审计成功收敛后才发 done；无 done 的 error/EOF/停止不得确认受控动作。
+const canConfirm = computed(() => props.message?.doneReceived === true)
+
 // 空态兼容旧数据；新动作到达即 awaiting-confirm
 const awaitingConfirm = computed(() => {
   const s = props.message?.actionState || ''
   return s === '' || s === 'awaiting-confirm'
 })
 
-const stateText = computed(() => STATE_TEXT[props.message?.actionState] || '')
+const stateText = computed(() => {
+  if (props.message?.actionState === 'failed'
+    && props.message?.actionError === 'dialog-already-open') {
+    return '未执行·已有弹窗'
+  }
+  return STATE_TEXT[props.message?.actionState] || ''
+})
 
 const showFailedHint = computed(() => {
   const m = props.message
-  return m?.actionState === 'failed'
+  return m?.actionState === 'failed' || m?.actionState === 'interrupted'
 })
 
 const failedHint = computed(() => {
   if (props.message?.actionError === 'state-persist-unavailable') {
     return '本地状态暂不可用，动作未执行，请恢复存储后重试'
+  }
+  if (props.message?.actionError === 'dialog-already-open') {
+    return '当前已有业务弹窗打开，助手未重复初始化；请先完成或关闭当前操作，未保存内容已保留'
+  }
+  if (props.message?.actionState === 'interrupted') {
+    return '响应未正常完成，受控动作未执行；请按上方指引手动操作或重新提问'
   }
   return '动作未执行，可手动进入页面操作'
 })

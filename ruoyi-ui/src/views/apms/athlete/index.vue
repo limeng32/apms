@@ -746,7 +746,14 @@ function handleAdd() {
 }
 
 // RPA 受控动作：只打开空白新建弹窗（固定走 handleAdd=reset+open，零入参，杜绝误入编辑分支）
-const rpaAddDialogHandler = () => handleAdd()
+// 已有新增/编辑弹窗时不得重新 reset，避免丢失尚未保存的档案内容。
+const rpaAddDialogHandler = () => {
+  if (open.value) {
+    proxy.$modal.msgWarning('请先完成或关闭当前运动员档案操作，助手不会重置已填写内容')
+    return { ok: false, reason: 'dialog-already-open' }
+  }
+  return handleAdd()
+}
 onMounted(() => registerRpaAction('athlete-add-dialog', rpaAddDialogHandler))
 onUnmounted(() => unregisterRpaAction('athlete-add-dialog', rpaAddDialogHandler))
 function handleUpdate(row) {

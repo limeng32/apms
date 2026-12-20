@@ -70,6 +70,8 @@ export function saveAssistantSession(userId, sessionId, messages) {
       intent: m.intent || null,
       action: m.action || null,
       actionState: m.actionState || '',
+      // 只有正常 done 才为 true；用于刷新后继续阻止异常流的未确认 openDialog。
+      doneReceived: m.doneReceived === true,
       messageId: m.messageId || '',
       // 逐条保存原属会话，恢复后的历史消息反馈不使用新 sessionId
       sessionId: m.sessionId || sessionId || null,
