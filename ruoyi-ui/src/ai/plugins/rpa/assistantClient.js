@@ -7,6 +7,8 @@ import { parseSse } from './assistantSse'
 import { exitToFormal } from '@/utils/trial'
 
 const BASE = import.meta.env.VITE_APP_BASE_API || ''
+// 服务端 SseEmitter 为 180s；客户端稍晚兜底，覆盖代理半开/心跳存在但 done 永不到达的连接。
+const CHAT_TOTAL_TIMEOUT_MS = 195_000
 
 export class AssistantError extends Error {
   constructor(message, status = 0, code = 'UNKNOWN', retryable = true) {
@@ -37,6 +39,13 @@ export async function streamChat(payload, { onEvent, signal } = {}) {
   }
 
   const token = getToken()
+  const timeoutController = new AbortController()
+  const abortFromCaller = () => timeoutController.abort()
+  if (signal) {
+    if (signal.aborted) timeoutController.abort()
+    else signal.addEventListener('abort', abortFromCaller, { once: true })
+  }
+  const timeoutId = setTimeout(() => timeoutController.abort(), CHAT_TOTAL_TIMEOUT_MS)
   let res
   try {
     res = await fetch(`${BASE}/apms/ai/rpa/chat`, {
@@ -47,23 +56,32 @@ export async function streamChat(payload, { onEvent, signal } = {}) {
         ...(token ? { Authorization: `Bearer ${token}` } : {})
       },
       body: JSON.stringify(payload),
-      signal
+      signal: timeoutController.signal
     })
   } catch (e) {
-    if (e && e.name === 'AbortError') throw e
+    if (signal?.aborted) throw e
+    if (e && e.name === 'AbortError') {
+      throw new AssistantError('助手响应超时，请稍后重试', 0, 'TIMEOUT', true)
+    }
     throw new AssistantError('网络异常，请检查连接后重试', 0, 'NETWORK', true)
   }
 
-  const contentType = res.headers.get('content-type') || ''
-  if (!res.ok || !contentType.includes('text/event-stream')) {
-    throw await toAssistantError(res)
-  }
   try {
+    const contentType = res.headers.get('content-type') || ''
+    if (!res.ok || !contentType.includes('text/event-stream')) {
+      throw await toAssistantError(res)
+    }
     await parseSse(res.body, onEvent)
   } catch (e) {
-    if (e && e.name === 'AbortError') throw e
+    if (signal?.aborted) throw e
+    if (e && e.name === 'AbortError') {
+      throw new AssistantError('助手响应超时，请稍后重试', 0, 'TIMEOUT', true)
+    }
     if (e instanceof AssistantError) throw e
     throw new AssistantError((e && e.message) || '流式解析失败', 0, 'STREAM_ERROR', true)
+  } finally {
+    clearTimeout(timeoutId)
+    signal?.removeEventListener?.('abort', abortFromCaller)
   }
 }
 

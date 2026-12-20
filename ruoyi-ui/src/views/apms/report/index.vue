@@ -278,6 +278,7 @@ import { useDrawerOffset, useDrawerSize } from '@/utils/drawerOffset'
 import { useDrawerHistory } from '@/utils/useDrawerHistory'
 import { vDrawerSwipe } from '@/utils/drawerSwipe'
 import { useTouchViewport } from '@/utils/touchViewport'
+import { registerRpaAction, unregisterRpaAction } from '@ai'
 
 const { proxy } = getCurrentInstance()
 const { drawerPanelStyle } = useDrawerOffset()
@@ -497,6 +498,12 @@ function openGen() {
   showGenDialog.value = true
   nextTick(() => genFormRef.value?.clearValidate())
 }
+
+// RPA 受控动作：只打开重置后的生成弹窗，不选择对象、不点击「生成」
+const rpaGenerateDialogHandler = () => openGen()
+onMounted(() => registerRpaAction('report-generate-dialog', rpaGenerateDialogHandler))
+onUnmounted(() => unregisterRpaAction('report-generate-dialog', rpaGenerateDialogHandler))
+
 function submitGen() {
   genFormRef.value.validate(valid => {
     if (!valid) return

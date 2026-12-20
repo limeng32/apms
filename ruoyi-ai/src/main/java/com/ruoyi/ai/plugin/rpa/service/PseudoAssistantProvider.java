@@ -85,6 +85,7 @@ public class PseudoAssistantProvider implements AssistantProvider
                 action.setType("navigate");
                 action.setPath(best.path);
                 action.setLabel(best.label);
+                action.setTabKey(best.navigateTabKey);
                 if (best.highlightKey != null && principal.hasPermission(best.highlightPerm))
                 {
                     action.setHighlightKey(best.highlightKey);
@@ -163,24 +164,30 @@ public class PseudoAssistantProvider implements AssistantProvider
         importResult.dialogLabel = "打开批量导入弹窗";
         importResult.tabKey = "result";
         list.add(importResult);
-        list.add(new Intent("COMBO_SCORE",
+        Intent comboScore = new Intent("COMBO_SCORE",
                 new String[] { "组合评分", "组合分", "组合模型", "加权", "t分", "t-score" },
                 "1. 进入「组合测试调度」，切换到「评分记录」页签。\n"
                         + "2. 点击右上角「批量计算」，选择组合模型与测试任务。\n"
                         + "3. 计算会写入参考统计量快照；样本不足 5 时使用参考区间代理口径，可复核。",
-                PATH_COMBO, null, null, "打开组合测试调度"));
+                PATH_COMBO, null, null, "打开评分记录");
+        comboScore.navigateTabKey = "score";
+        list.add(comboScore);
         list.add(new Intent("RTP_EDIT",
                 new String[] { "rtp", "参训状态", "红黄绿", "评估处置", "复训", "康复状态" },
                 "1. 进入「健康预警中心」上半区的 RTP 状态看板。\n"
                         + "2. 拖动卡片到目标状态列会弹出确认；也可以打开卡片抽屉后使用评估处置。\n"
                         + "3. 修改必须填写原因与训练限制，系统会写入变更日志；只有具备 apms:rtp:edit 的账号可操作。",
                 PATH_HEALTH, null, null, "打开健康预警中心"));
-        list.add(new Intent("REPORT_GENERATE",
-                new String[] { "生成报告", "报告生成", "新建报告", "重新生成报告" },
+        Intent reportGenerate = new Intent("REPORT_GENERATE",
+                new String[] { "生成报告", "生成一份报告", "生成个报告", "报告生成", "新建报告", "新建一份报告", "重新生成报告" },
                 "1. 进入「报告中心」，点击右上角「生成新报告」。\n"
                         + "2. 选择报告类型（单人 / 任务 / 队伍）并填写对应对象。\n"
                         + "3. 生成后会写入内容快照与 PDF，可在右侧详情下载。",
-                PATH_REPORT, null, null, "打开报告中心"));
+                PATH_REPORT, null, null, "打开报告中心");
+        reportGenerate.dialogKey = "report-generate-dialog";
+        reportGenerate.dialogPerm = "apms:report:generate";
+        reportGenerate.dialogLabel = "打开生成新报告弹窗";
+        list.add(reportGenerate);
         list.add(new Intent("REPORT_DOWNLOAD",
                 new String[] { "报告下载", "下载报告", "pdf下载", "下载pdf", "导出报告",
                         "报告在哪", "在哪下载", "报告", "下载" },
@@ -214,7 +221,10 @@ public class PseudoAssistantProvider implements AssistantProvider
         private String dialogKey;
         private String dialogPerm;
         private String dialogLabel;
+        /** openDialog 前置切页；navigate 回退时不自动携带，保持 M1 无权限回退语义 */
         private String tabKey;
+        /** 纯导航动作的可选只读切页（如组合评分记录） */
+        private String navigateTabKey;
 
         Intent(String code, String[] keywords, String answer, String path,
                String highlightKey, String highlightPerm, String label)

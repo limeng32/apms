@@ -2,7 +2,7 @@
 
 > 文档类别：实施方案
 > 决策状态：已确认（范围三决策已于 2026-12-13 拍板，详细设计经 16 轮评审闭环）
-> 实现状态：前后端代码已完成；开发库 `apms-dev` 补丁已于 2026-12-19 由用户执行并核对表结构/CHECK 通过；29 项 Node 桩测通过。2026-12-19 已在本地 `APP_EDITION=ai` 后端 + `dev:ai` 前端完成真实登录态主链路、权限回退/no-perm、跨用户 404 服务探针与跨账号在途隔离验收，修复 SSE ASYNC 认证、Vue 响应式代理、跨账号回执三个缺陷，见修订 21–23 与 §6.4；真实专岗账号登录矩阵、Mapper 故障注入与并发时序专项仍待执行
+> 实现状态：第一批前后端代码与本地验收已完成；开发库 `apms-dev` 补丁已于 2026-12-19 由用户执行并核对，2026-12-20 幂等复跑通过；**36 项 Node 助手测试、58 项全量演示测试、23 项 Java 测试通过**。2026-12-20 已完成 super 与真实教练/测量员/队医三岗 UI 矩阵、no-perm、Slow 3G、503/429、待发队列、running 刷新、真实 sessionStorage 故障、真实 MySQL CHECK/insert/update 故障与 390px 触摸视口验收；修复清空会话未初始化、H5 输入框 13px、SSE 无 done/error 时永久 loading 三项缺陷，详见修订 27–28、§6.8–6.9。**按用户明确要求不再测试 UAT/生产，也未做真机与目标环境部署复验**。原 `rpa_assistant_plan.md` 的 M3 全量目标仍含“新增弹窗预填、触发导出”，本批未实现，故结论只能是“第一批受控动作本地验收通过”，**不能宣称原 M3 全量功能完成或全量验收通过**
 > 适用范围：ruoyi-ai 的 rpa 插件（仅 apms-ai 线装配）、ruoyi-ui 双构建（standard 走空桩）
 > 依据：[rpa_assistant_plan.md](./rpa_assistant_plan.md) §1.5/§3.3/§5.5.6/§11、[edition_split_plan.md](./edition_split_plan.md) §3.6
 > 替代关系：本文是 rpa_assistant_plan.md 中 M3 里程碑的第一批落地设计；M1 协议与前端执行器保持兼容，不替代原文档
@@ -33,6 +33,13 @@
 > 21. **真实 SSE 验收发现 ASYNC 分派认证丢失**：`JwtAuthenticationTokenFilter` 继承 `OncePerRequestFilter` 默认跳过 ASYNC 分派；无 session 模式下 SecurityContext 不跨分派保留，`emitter.complete()` 后的 asyncDispatch 被 AuthorizationFilter 以匿名拒绝（响应已提交，日志重复 Access Denied），客户端表现为 done 已收到但连接不关闭/`network error`。重写 `shouldNotFilterAsyncDispatch()` 返回 `false`，让 ASYNC 分派重新解析 JWT；未放行任何匿名路径。修复后原始 SSE 576ms 内完整收到 `meta/delta/action/done`、正常 EOF，安全异常为 0。该修复位于 `ruoyi-framework`，适用于全部 SSE/异步控制器。
 > 22. **真实 UI 验收发现 action 非响应式写入**：`send()` 将 `freshMessage()` 原始对象 push 进 Pinia 数组后继续修改该 raw 对象，action/actionState 不触发依赖更新；正文因打字机定时器持续刷新而正常，动作区却因 `showAction` computed 不失效而不渲染（持久化 JSON 正常）。改为 push 后从数组取回 reactive proxy，SSE/异常路径统一使用代理。新增 effect 级回归测试：action 到达时 actionState/action.type 必须立即触发订阅。
 > 23. **跨账号在途动作回执隔离（低权限 404 排查结论）**：低权限本人并不是 404——规则引擎对无按钮权限正确回退 `navigate`，执行器权限撤销时落 `no-perm` 且回执成功；他人/不存在 messageId 的 404 是防探测契约，不得改为成功/403。排查发现真实缝隙：A 用户动作 `await runAction()` 期间切到 B，`resetSession()` 后旧流程仍可能以 B 的 token 上报 A 的 messageId，从而稳定得到 404，甚至进入 B 的待发队列。修复为动作入口捕获 `userId`，await 返回后用户已变化则不回填新会话、不回执；确认、取消、navigate、running 落盘失败四个路径均覆盖；`reportFeedback` 增加可选 expectedUserId 守卫。**同账号清空会话**仅 epoch 变化、userId 不变，仍允许一次性审计上报，重试继续受 epoch 约束。新增 4 项回归（在途确认/取消与落盘失败/同账号清空/no-perm 契约），共 29 项桩测。
+>
+> 测试补充（2026-12-20，不改变业务协议与已确认决策）：
+> 24. **状态机服务层自动化**：`ruoyi-ai` 新增 JUnit Jupiter 测试作用域依赖（由 Spring Boot 4.1 BOM 管理，实际解析 6.0.3）、Surefire 3.5.6 与 `AssistantStreamServiceTest`。测试直接驱动真实 `AssistantStreamService`，以内存 Mapper 的唯一键和 expected 条件更新模拟数据库仲裁，以可控 `SseEmitter` 捕获事件和回调；不启动 Spring、不连接 MySQL。14 项用例覆盖 processing insert 失败时 openDialog/navigate 分级降级、success 重试与耗尽、done 发送失败后 success→aborted、PENDING/事件间/在途 send 的超时、IO 断连、终态更新重试与耗尽，以及两种提交顺序各 10 轮的 processing/error 补偿插入竞争（共 20 轮）。生产代码无需修改；该证据不替代真实 MySQL 事务/唯一索引与故障注入验收，见 §6.5。
+> 25. **第二批首个动作：combo-dispatch 评分记录页签**：`COMBO_SCORE` 下发 M1 `navigate + tabKey=score`，只进入 `/testings/combo-dispatch` 的「评分记录」，**不自动打开批量计算弹窗、不调用 calculate、不引入回执/prefill**；有无 `apms:comboScore:calculate` 均相同，页面路由可见即可导航。执行器把页签等待/切换抽为 openDialog 与 navigate 共用的白名单步骤，仍受 allowedPaths、actionSeq、当前路由和宿主注册约束；无 `testResult:add` 的 IMPORT_RESULT 回退保持纯 M1 导航，不携带 tabKey。新增 5 项 Java 意图规则与 3 项 Node 执行器测试，共 19 项 Java、32 项 Node 通过；双前端构建与 standard 零 AI 标识检查通过。真实浏览器懒挂载/页签渲染仍待验收，见 §6.6。
+> 26. **报告生成弹窗；requestExport 暂不具象化**：调研确认 APMS 业务页没有通用列表导出接口，现有 PDF 下载必须绑定具体 reportId，系统管理导出则直接下载，不能把“导出报告”无对象地映射为 `requestExport`。因此本轮只把语义明确的 `REPORT_GENERATE` 接入第三个 `openDialog`：`report-generate-dialog`，权限 `apms:report:generate`，沿用确认条、running 落盘、审计与反馈，不带 reportType/athleteId/taskId/deptId，不自动生成。无权限回退报告中心纯导航；`REPORT_DOWNLOAD`（含“导出报告”问法）仍只导航，避免误开生成弹窗。新增 4 项 Java 与 2 项 Node 测试，共 23 项 Java、34 项 Node；super 浏览器从其他路由进入后仅见空生成弹窗、无写请求，取消后关闭。见 §6.7。
+> 27. **自行验收发现并修复“清空会话后动作必被存储闸门拦截”**：真实助手面板首轮报告动作返回 `failed/state-persist-unavailable`，但 sessionStorage 可写。运行态取证为 `initialized=false`：`clear()` 调用 `resetSession(false)` 后该标志被清零，却只重载能力表，后续 `persist()` 因未初始化直接返回 false。修复为 `clear()` 在 reset 后 `await initialize()`，由同一初始化流程恢复当前账号 owner、sessionId、能力表与建议；新增“清空→再确认 openDialog”回归，Node 共 35 项。修复后真实面板 5 条主链路通过，详见 §6.8。该缺陷不涉及 SQL、协议、权限或审计结构。
+> 28. **真实专岗/网络/数据库/H5 验收与流 EOF 兜底**：用户明确授权继续验收后，由其在独立浏览器手工输入现有三岗密码（Agent 不接触密码/token），教练、测量员、队医各 4 条真实 UI 用例全部符合权限矩阵；教练确认时临时撤销 `athlete:add` 的 no-perm 路径通过。Slow 3G 5 轮、503→503→200、持续 503/429 入队后恢复、401/登出清理、FIFO 上限 10、running 刷新 interrupted、真实 sessionStorage 失败闸门均通过。`apms-dev` 四种合法/三种非法决策、processing/unknown 状态及补丁幂等通过；仅对 `M3ACCEPT` 问题生效的临时触发器验证 insert 抑制 openDialog、navigate 容错、update 三次重试与持续失败留 processing，完成后所有临时行/触发器/计数表清零。H5 390×844 发现输入框 13px（iOS 聚焦可能放大），仅在 ≤768px 改 16px。180s 真实超时加人工行锁场景暴露“连接 EOF 但无 done/error 时前端永久 loading”：`send()` 现在统一收尾，`assistantClient` 增加 195s 总超时与调用方 abort 区分；新增 EOF Node 回归，共 36 项。服务端 onTimeout 后追加 error 的尝试被既有状态机测试否决（超时夺权后不得再发事件），已完整撤回，Java 23/23 保持通过。按用户后续指示，UAT/生产不测试；无真机，390px 触摸模拟不等同 iPhone/Android 真机。详见 §6.9。
 
 ---
 
@@ -108,8 +115,8 @@
 |---|---|
 | `type` | 本批新增 `openDialog`；`navigate/highlight` 语义不变 |
 | `path` | 与 M1 相同，必须命中 Principal.allowedPaths，禁止外链 |
-| `tabKey` | 可选；仅允许目标页白名单值（首批仅 `/testings/dispatch` 的 `indicator/task/result`） |
-| `dialogKey` | 必填；语义键，只允许前端注册表中存在的键，后端不下发任何选择器 |
+| `tabKey` | 可选；仅允许目标页白名单值。首批为 `/testings/dispatch` 的 `result`；修订 25 增加 `/testings/combo-dispatch` 的 `score`。`openDialog` 用于前置切页，`navigate` 仅用于只读切页 |
+| `dialogKey` | 必填；语义键，只允许前端注册表中存在的键，后端不下发任何选择器。当前为 `athlete-add-dialog` / `result-import-dialog` / `report-generate-dialog`（修订 26） |
 | `requiresPerm` | 前端执行前复核按钮权限，无权限则不打开，记 `no-perm` |
 | `confirm` | 本批 `openDialog` 恒为 `true`，前端必须二次确认后才执行 |
 
@@ -122,6 +129,7 @@
 | `athlete-add-dialog` | 花名册 | 调 `handleAdd()` 打开空白新建弹窗（无入参） | `apms:athlete:add` |
 | `result-import-dialog` | 测试结果（dispatch 子页） | 调 `importDialogRef.open()` 打开导入弹窗（无入参） | `apms:testResult:add` |
 | tab `result`（页 `/testings/dispatch`） | dispatch 宿主 | 调 `switchTab('result')` | 路由可见即可用 |
+| tab `score`（页 `/testings/combo-dispatch`，修订 25） | comboDispatch 宿主 | `navigate` 后调 `switchTab('score')`；不打开计算弹窗、不调用计算接口 | 路由可见即可用，不要求 `apms:comboScore:calculate` |
 
 ### 3.3 与 M4 的衔接
 
@@ -781,16 +789,163 @@ PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 | 跨用户 404 契约 | `OwnershipProbe` 以 `userId=103` 访问 `userId=100` 的源消息：真实 `AssistantServiceImpl` 在动作表查询前抛 `404 消息不存在`，无 insert；与“消息不存在”不可区分。跨账号在途动作误报缝隙已修复，见修订 23 |
 | 自动化回归 | `node .trae/demo-tests/assistant.mjs`：29 项通过（reactive effect、跨账号在途确认/取消/落盘失败、同账号清空审计、no-perm 契约）；`npm run build:ai`、`npm run build:standard` 成功，standard 产物对 `apms/ai/rpa`、`action-feedback`、两 dialogKey 零命中；`mvn clean package -DskipTests` 成功；`git diff --check` 与文档命名校验通过 |
 
-**尚未覆盖**：使用真实专岗账号（medic/tester/coach）完成登录的端到端权限矩阵——本轮仅用权限快照、当前账号权限撤销与服务层跨用户探针替代，未获取/猜测专岗密码，也未修改账号角色；§6.3-8 慢网 5 轮；§6.3-9 瞬时 5xx 后真实重试/队列落库；§6.3-10/11 的 Mapper 故障注入、onTimeout/断连/补偿 insert 20 轮并发、收敛失败告警等专项；§6.3 SQL 负向 CHECK 探针（用户已核对定义与表结构，但未执行非法插入）；H5/真机视觉。上述专项需要测试钩子、可控异常或第二个低权限账号，不能由普通页面点击替代，故不得标记为全部验收完成。
+**尚未覆盖**：使用真实专岗账号（medic/tester/coach）完成登录的端到端权限矩阵——本轮仅用权限快照、当前账号权限撤销与服务层跨用户探针替代，未获取/猜测专岗密码，也未修改账号角色；§6.3-8 慢网 5 轮；§6.3-9 瞬时 5xx 后真实重试/队列落库；§6.3-10/11 的**真实 MySQL/MyBatis** Mapper 故障注入、onTimeout/断连/补偿 insert 并发与收敛失败告警等专项（服务层内存模拟见 §6.5）；§6.3 SQL 负向 CHECK 探针（用户已核对定义与表结构，但未执行非法插入）；H5/真机视觉。上述剩余专项需要测试环境故障注入、真实数据库或第二个低权限账号，不能由普通页面点击或内存测试替代，故不得标记为全部验收完成。
+
+### 6.5 2026-12-20 状态机服务层自动化
+
+环境：JDK 17、JUnit Jupiter 6.0.3（由 Spring Boot 4.1 BOM 管理）、Surefire 3.5.6。执行 `mvn -pl ruoyi-ai clean test`：**Tests run: 14, Failures: 0, Errors: 0, Skipped: 0**；随后 `mvn -DskipTests package` 全 reactor 打包成功，既有 Node 助手桩测仍为 29/29。
+
+| 覆盖类别 | 断言要点 |
+|---|---|
+| 正常收敛 | `meta/delta/action/done` 顺序完整；DB `success` 后才 done；action_json 保留 dialogKey |
+| processing insert 失败 | openDialog 无 action/done，仅正文暂停指引与 error，补偿收敛 aborted；navigate 的 action/done 不被阻断且不记 success |
+| success 更新 | 前两次异常、第三次成功时重试并正常 done；连续三次异常时不发 done、不进入 success，openDialog 走既有 AUDIT_UNAVAILABLE/aborted 路径 |
+| 超时与断连 | PENDING 阶段超时后工作线程零事件；delta 后超时只保留已发 meta/delta；action send 持锁期间跨线程超时等待，在途 action 可完成，后续 done 不流出；action IO 异常落 aborted/client-disconnected |
+| done 失败 | success 已落库但 done 发送失败时，以 `success -> aborted / done-send-failed` 纠正 |
+| 终态收敛重试 | 前两次异常、第三次成功落 error；连续三次异常留 processing，后续事件停止 |
+| 插入竞争 | processing 先提交、error 补偿后提交，以及 error 先提交、processing 后提交，各 10 轮；每轮恰好一行、最终 error、两次 insert 尝试、一次重复键、零业务事件 |
+
+**证据边界**：内存 Mapper 模拟的是接口契约（messageId 唯一、expected 条件更新返回 0/1、重复键异常），不是 MySQL 执行计划、事务隔离、连接池或真实 MyBatis SQL；测试日志中的异常堆栈是故障注入的预期输出。测试未连接数据库、未执行 SQL、未启动 Spring 容器，也未修改生产状态机代码。
+
+复跑命令：
+
+```bash
+mvn -pl ruoyi-ai clean test
+mvn -pl ruoyi-ai -Dtest=AssistantStreamServiceTest test
+```
+
+### 6.6 2026-12-20 combo-dispatch 页签切换
+
+本批只实现 `COMBO_SCORE → navigate + tabKey=score`。规则层不要求 `apms:comboScore:calculate`，因为动作仅切换宿主页签；不自动点击「批量计算」，不选择模型/任务，不产生写入，也不进入 openDialog 回执链路。前端复用 `TAB_HANDLERS` 白名单与 `waitRpaAction`，comboDispatch 在 mounted/unmounted 注册/注销 `combo-score-tab`。
+
+已验证：
+
+- `PseudoAssistantProviderTest` 5 项：有无 calculate 权限均只下发 score 导航、无页面权限无动作、IMPORT_RESULT 有权限仍为 result 弹窗前置切页、无导入权限回退无 tab 的纯导航；
+- Node 32 项：真实 actionRegistry 下完成 `combo-score-tab` 注册→等待→调用；未知 tab 拒绝；缺失宿主超时失败；result 仍先切页再开弹窗；无 tab 的 navigate 不调用切页；
+- `mvn test` 全 reactor 通过；`npm run build:ai`、`npm run build:standard` 成功；standard 产物对 `apms/ai/rpa`、`action-feedback`、两个 dialogKey、`combo-score-tab` 零命中；GetDiagnostics 为 0。
+
+2026-12-20 另在本地 `dev:ai` + super 登录态 Edge 中，通过当前应用 router 和真实 `runAction` 完成页面验证：从花名册重新进入 comboDispatch 后返回 `{ ok: true, tabSwitched: true }`，URL 为 `/testings/combo-dispatch?tab=score`，仅「评分记录」激活，批量计算按钮所在页面正常显示但 `el-dialog` 数量为 0，Network 未出现 `/apms/` 非 GET 请求或 calculate 请求。
+
+**验收注意**：后台/未聚焦标签页会暂停 `requestAnimationFrame`，Vue `fade-transform` 路由过渡不能结束，新页面 mounted/注册可能超过 5s，执行器会如实返回 `tab-not-ready`；这不是 combo 注册缺陷。自动化验收必须先 `Page.bringToFront` 并启用焦点模拟。
+
+**尚未验证**：真实专岗账号矩阵与 H5/真机；未做生产构建部署后的浏览器复验。Node 执行器测试与本次 super 页面验证不替代这些专项。
+
+### 6.7 2026-12-20 生成报告弹窗
+
+`REPORT_GENERATE` 接入 `report-generate-dialog`，所需权限与页面「生成新报告」按钮一致，为 `apms:report:generate`。执行链路与前两个 openDialog 相同：用户点击确认条 → running 落盘 → 路由/权限复核 → 等待宿主注册 → 调用 `openGen()` → opened 回执。`openGen()` 会把表单重置为 `INDIVIDUAL` 且 athlete/task/dept 均为 null；助手不填写或选择任何对象，不调用 `submitGen()`，不生成或覆盖报告。
+
+已验证：
+
+- Java 规则 9 项，其中新增：有生成权限时 openDialog 且 confirm=true、无权限回退 navigate、下载/导出报告保持 REPORT_DOWNLOAD 导航、无报告页权限无动作；“生成一份报告”等自然问法可命中；
+- Node 34 项：Demo 动作同构、无 prefill/payload/reportType/athleteId，真实注册表执行器接受第三个 dialogKey；
+- `mvn test`、`mvn -DskipTests package` 成功；`build:ai`、`build:standard` 成功；standard 产物对 `report-generate-dialog` 等 AI/动作标识零命中；
+- super 浏览器从 combo 路由进入报告中心，`runAction` 返回 `{ ok: true, opened: true }`；仅一个可见「生成新报告」弹窗，运动员输入为空，Network 无 `/apms/` 非 GET 请求；点击「取消」后可见弹窗为 0。
+
+**requestExport 边界**：本轮没有实现 `requestExport`，也没有把“导出报告”映射到生成弹窗。原因是现有 APMS 报告下载必须先选定具体报告（reportId/filePath），通用运动员/成绩列表没有导出接口，系统管理导出则直接下载文件。若后续要支持，应先明确对象来源、数据范围、权限、频控、文件留存与审计，再决定是“定位/打开已有报告”“打开导出确认弹窗”还是“创建异步导出任务”；不能用无 reportId 的通用下载动作绕过这些约束。
+
+### 6.8 2026-12-20 Agent 自行验收与清空会话缺陷修复
+
+环境：本地 `APP_EDITION=ai` 后端最新包（8080）、`dev:ai` 前端（5173）、super（userId=100）、Edge CDP 桌面视口；通过真实助手面板输入、确认/取消按钮完成，不以直接调用 `runAction` 或 Node 桩替代 UI 结论。未连接数据库、未执行 SQL，审计依据为 HTTP 状态与 MyBatis 参数日志。
+
+#### 首轮 FAIL → 定位 → 修复
+
+首轮在清空旧会话后执行“生成一份报告”，路由到达报告中心但弹窗未打开，Store 为 `failed/state-persist-unavailable`，服务端收到 `confirmed=1/result=failed/error=state-persist-unavailable`。运行态检查发现 sessionStorage 可写，但 `assistant.initialized=false`。根因是 `clear()` 调用 `resetSession(false)` 后未重新 `initialize()`，`persist()` 的 `!initialized` 分支直接返回 false；并非配额或数据库故障。
+
+修复：`clear()` 改为 reset 后 `await initialize()`；新增 1 项回归，验证清空后 owner/initialized 恢复、旧正文与存储键清除、下一条 openDialog 能先落 running 再执行并最终 opened。修复后同一真实 UI 链路复测通过。首轮失败记录保留，不追溯改写成一次通过。
+
+#### 最终结果矩阵
+
+| 类别 | 结果 | 证据 / 边界 |
+|---|---|---|
+| Node 助手回归 | **PASS** | `node .trae/demo-tests/assistant.mjs`：**35/35**；含新增清空会话回归 |
+| Java 后端测试 | **PASS** | `mvn -q test` 退出 0；AI 模块 **23/23**（14 状态机 + 9 规则），全 reactor 无失败 |
+| 前端生产构建 | **PASS** | `npm run build:ai`、`npm run build:standard` 串行成功；standard 产物对 `apms/ai/rpa`、`action-feedback`、三个 dialogKey、`combo-score-tab` 零命中；最终 `dist/edition.txt=standard`，部署 AI 前须重新构建 AI |
+| 静态检查 | **PASS** | `git diff --check` 通过；Markdown 46 文件、12 个历史例外、0 违规；GetDiagnostics 0 |
+| 报告生成 opened | **PASS** | messageId `f7fef6a3-ae01-467b-b718-022c441dfc4e`：确认后打开唯一可见「生成新报告」，表单为 INDIVIDUAL 初始态；`opened`、存储一致、反馈 200；随后弹窗「取消」关闭；无业务非 GET、无生成请求；审计参数 `1/opened/null` |
+| 报告确认条 cancelled | **PASS** | messageId `6d58aab7-4a71-40be-9de0-0edb541b0e46`：点击确认条「取消」后 `cancelled`、存储一致、反馈 200，未打开弹窗；审计参数 `0/cancelled/null` |
+| 运动员新建 opened | **PASS** | messageId `4a6ccf22-57fd-4645-b148-a009e7ded263`：进入 `/athletes/roster`，打开「新建运动员档案」空表单，未编辑/提交；`opened`、反馈 200、审计 `1/opened`、无业务写入 |
+| 成绩导入 opened | **PASS** | messageId `f3d8e60e-462c-4412-8c4f-9c3da83b4ecb`：先到 `/testings/dispatch?tab=result` 且仅「测试结果」激活，再打开「测试成绩批量导入」；未选任务、未上传/解析/提交；`opened`、反馈 200、审计 `1/opened`、无业务写入 |
+| combo 评分只读导航 | **PASS** | messageId `5b58a923-56d7-414e-ae33-4b6293fc3932`：点击动作后 `/testings/combo-dispatch?tab=score`，仅「评分记录」激活；无批量计算弹窗、无 calculate 请求、无回执（navigate 语义）；`navigated` 且存储一致 |
+| 刷新终态锁定 | **PASS** | 刷新后恢复原 messageId 与 `navigated`，按钮 disabled 并显示「已打开」；无自动重放、无新增 `/action-feedback` |
+| 浏览器运行时 | **PASS（本轮脚本采集段）** | 上述 5 例执行期间 `Runtime.exceptionThrown=0`；所有动作相关反馈 HTTP 200；Network 未观察到业务非 GET 写入或 calculate。页面后台导致打字机暂停时已置前并启用焦点模拟，未将该测试环境现象误判为产品缺陷 |
+| 权限/归属/限流 | **PASS（复用 2026-12-19 既有证据，非本轮重跑）** | §6.4：错误 session/actionKey/result 等 400、不存在与他人 messageId 均 404、重复回执幂等 200、no-perm 落库、反馈与 chat 限流隔离；§6.4 与修订 23：跨账号在途确认/取消/落盘失败有桩测及服务探针。本轮未重复打满 60 次限流，也未读取/修改他人数据 |
+| 真实专岗账号矩阵 | **NOT_COVERED** | 未获取或猜测 medic/tester/coach 密码，未修改角色；super 权限撤销与 Java 规则测试不等同真实账号登录矩阵 |
+| 慢网/真实 5xx/429 队列 | **NOT_COVERED** | Node 已覆盖重试分类与队列逻辑，但未做 §6.3 要求的真实 Slow 3G 五轮、服务端 5xx/429 与重开面板冲刷 |
+| 真实 MySQL/MyBatis 故障与并发 | **NOT_COVERED** | 23 项 Java 使用内存 Mapper/SSE；未做真实数据库唯一键、事务隔离、连接池、故障注入、processing 留置与非法 CHECK 插入。遵守“不连数据库、不执行 SQL”边界 |
+| H5/真机、目标环境与部署包复验 | **NOT_COVERED** | 仅本地桌面 Edge + Vite dev；未覆盖手机触摸/返回手势/软键盘、生产构建部署后的浏览器复验及目标环境权限/网关 |
+| `requestExport`、上下文 prefill | **NOT_IMPLEMENTED / 不在交付范围** | “导出报告”仍为既有导航；三个弹窗均零业务入参，不代表已实现通用导出或选中对象预填 |
+
+**结论**：当前已交付的三个 `openDialog`、combo 只读页签、确认/取消、终态持久化与既有安全校验，在上述本地 super 桌面及自动化范围内通过阶段验收；清空会话缺陷已修复并有回归。**整个 M3 不能签全量通过**，原因是 NOT_COVERED 项仍需真实专岗、网络/数据库故障注入、H5/真机和目标环境证据。
+
+### 6.9 2026-12-20 第二批自行验收：真实专岗、网络、MySQL、H5 与超时收口
+
+本节只记录实际执行。除明确标注“复用/单测/模拟”的项目外，均为真实账号 UI、真实浏览器网络拦截或本机 `apms-dev` 执行；未连接 UAT/生产，未执行部署。
+
+#### 6.9.1 真实专岗与存储/刷新
+
+用户选择手动输入现有账号密码；Agent 只读取业务结果，不读取、不保存密码或 token。临时创建账号的方案被凭据安全策略拦截后未绕过，也未重置任何人员密码。验收后专岗会话已正常退出，独立浏览器已关闭。
+
+| 用例 | 结果 | 证据 |
+|---|---|---|
+| 教练 `coach.zhang`（101） | **4/4 PASS** | 运动员新增、报告生成打开并取消；成绩导入无权限回退 `/testings/dispatch` 纯导航；combo 有/无 calculate 均只读进入 score。M3 权限实际为 athlete:add、report:generate |
+| 测量员 `tester.li`（102） | **4/4 PASS** | 成绩导入先切 result 再开弹窗；运动员/报告无权限回退；combo 只读 score。实际有 testResult:add、comboScore:calculate，但未调用 calculate |
+| 队医 `medic.wang`（103） | **4/4 PASS** | 三个 openDialog 均无确认条、回退纯导航；combo 仍可只读 score；无业务写请求 |
+| 确认时权限收回 | **PASS** | 教练已收到 athlete 确认条后，仅在当前 Pinia 会话临时移除 athlete:add；点击确认得到 `no-perm`，零弹窗、存储一致、反馈 200；随后恢复内存权限，未改数据库角色 |
+| running 刷新 | **PASS** | 临时阻塞真实 report handler 使状态保持 running，刷新后同一 messageId 为 `interrupted`、按钮 disabled「执行中断」、零反馈；未重放 |
+| 真实 sessionStorage `setItem` 故障 | **PASS** | 仅对 `apms_assistant*` 注入 QuotaExceededError：openDialog 为 `failed/state-persist-unavailable`、零弹窗；navigate 仍 `navigated` 到 score；恢复原型后无残留 |
+| 消息归属/幂等/限流 | **复用 PASS（2026-12-19）** | 不存在/他人 messageId 均 404 且不可区分；错误 session/action/result 400；重复回执幂等；no-perm 落库；chat/feedback 限流隔离和跨账号在途守卫已有服务探针/Node 证据，本轮未重复打满 60 次 |
+
+补充事实：dev 的教练角色实际还拥有 `system:user:list`，因此“直调 `/system/user/list` 必须 403”的额外假设不成立（实际 code=200、3 行）。它不属于 M3 动作权限判定，未据此修改系统管理或宣称该岗位的完整权限回归通过。
+
+#### 6.9.2 慢网、传输故障与队列
+
+| 场景 | 结果 | 实际观察 |
+|---|---|---|
+| Slow 3G（400ms、400kbps）5 轮 | **PASS** | 5/5 报告动作 opened、反馈 200、队列 0；确认到 opened 约 2.2–3.7s |
+| 前两次 503、第三次放行 | **PASS** | 反馈序列 `503,503,200`，最终无 pending；首轮驱动曾因等待仅 1.2s 提前判失败，等待最终响应后复测通过，非产品失败 |
+| 持续 503 四次尝试 | **PASS** | 单条进入 owner=super/100 的 FIFO 队列；恢复并等待跨全局防重窗口、重开面板后 `200`，pending 清除 |
+| 持续 429 | **PASS** | `429,429,429,200`，同样入队/恢复成功；429 为浏览器 Fetch 故障注入，不是本轮真实打满后端限流 |
+| 401 与重置/登出 | **PASS（故障注入 + 真实 Store）** | 401 后该条不入队并清除；reset 后 pending 键为 null；未把模拟 401 当成真实账号失效回归 |
+| FIFO 上限 | **PASS** | 连续 enqueue 12 条后保留 10 条，丢弃最旧 0、1，保留 2–11 |
+
+#### 6.9.3 真实 MySQL 与补丁
+
+仅使用本机 `apms-dev`，未连接其他数据库。探针行以 `M3ACCEPT`/`m3check` 标识，触发器只匹配这些问题；收尾删除全部临时行、3 个触发器和计数表，最终四类残留计数均为 0。
+
+- **CHECK PASS**：`0/cancelled`、`1/opened`、`1/failed`、`1/no-perm` 四种合法组合可插入；`0/opened`、`1/cancelled`、`1/confirmed` 均被 CHECK 拒绝。`processing` 可插入，未知 status 被拒绝。
+- **补丁幂等 PASS**：完整重跑 `patch-1.0-261219094343.sql` 退出 0，输出版本 8.0.46 与 processing 守卫跳过；动作表 3 条 CHECK 仍在。
+- **insert 故障 PASS**：真实 BEFORE INSERT SIGNAL 期间，报告意图无 action、无确认条、无弹窗，返回“审计暂不可用”及手动操作指引，无回执行；同一故障期间 combo navigate 仍下发并真实 `navigated` 到 score，源行/回执行均未伪造。
+- **update 持续失败 PASS**：真实 update 故障期间无 done、SSE 为 `meta/delta/action/error`，DB 留 `processing`，日志有 `assistant.audit.converge.fail`；移除故障后新对话恢复 `done` 与 success。
+- **update 瞬时重试 PASS**：MEMORY 计数表使每条消息前两次 success 更新失败、第三次成功；实际 attempts=3、status=success、SSE 含 done。
+- **真实锁等待/180s 超时：部分覆盖**：用 `SLEEP(190)` 触发器人为持有行锁，观察到 180s `AsyncRequestTimeoutException`、TIMEOUT 收敛被同一行锁阻塞、工作线程 success 重试亦遇 lock wait timeout；该人工锁场景不适合断言“无锁时 TIMEOUT 必落库”。无额外行锁的 onTimeout 终态仲裁由 14 项 Java 状态机测试覆盖。
+
+#### 6.9.4 H5、超时缺陷修复与构建
+
+- **390×844 触摸视口 PASS**：面板、确认条、报告弹窗的 `documentElement.scrollWidth-innerWidth` 均为 0；弹窗 366px 宽、完整位于视口，overlay 父节点为 BODY；弹窗取消、助手头部右滑关闭成功，无运行时异常。截图仅存于 `/tmp/apms-m3-accept/`（临时验收证据，非交付资产）。
+- **H5 修复**：发现 `.as-input` 仍为 13px，已在 `@media (max-width:768px)` 改为 16px，复测生效；桌面字号不变。未声称 iPhone/Android 真机触摸、键盘和返回手势已验。
+- **EOF 缺陷（FAIL→FIXED）**：首次真实 180s+人工行锁场景，220s 后仍 loading/pending。根因包含“parseSse 正常 EOF 但没有 done/error 时 send() 不收尾”。修复后，真实 Fetch 注入 `meta/delta/action` 后直接 EOF：立即 `streamEnded=true/pending=false/loading=false`，显示“助手响应中断，请稍后重试”，错误落盘，已收到的确认条保留；同一真实慢锁场景复测约 190s EOF 后解除等待。
+- **195s 客户端总超时**：`assistantClient` 将调用方 AbortSignal 与内部超时合并，区分用户停止（AbortError）和超时（AssistantError TIMEOUT），finally 清理定时器/监听。该路径经过编译与代码复核，未单独等待 195s，也未制造“心跳仍流动”的半开连接，故定时器触发与真实代理半开均记 NOT_COVERED；EOF 收尾本身已有 Node 与真实浏览器回归。
+- **服务端不变量**：曾尝试 onTimeout 时 best-effort 发 error，6 项既有 Java 测试失败，因为超时夺权后不得再发 action/done/其他事件；已完整撤回，最终 `AssistantStreamService.java` 无差异，Java 23/23 通过。
+- **自动化/构建 PASS**：Node 助手 **36/36**、全量 demo **58/58**、Java **23/23**；`build:ai` 与 `build:standard` 串行成功；standard 产物对 AI 端点、回执与四个动作/页签 key 零命中；GetDiagnostics 0、Markdown 命名 0 违规、`git diff --check` 通过。最终一次构建为 standard，不能直接当作 AI 包部署。
+- **按用户要求排除**：不再测试 UAT/prod，不执行部署、不做目标环境登录/网关/nginx/SSE 复验；未做真机。本地 production dist 仅完成编译与 standard 泄漏检查，未做浏览器运行冒烟（用户取消该步骤，未停止 dev 进程）。
+
+#### 6.9.5 最终范围判定
+
+| 层级 | 判定 |
+|---|---|
+| 第一批：三个空对象 openDialog、combo score 只读页签、确认/取消、反馈/持久化/安全闸门 | **PASS（本地 dev、super + 三岗、真实网络/DB 故障注入与 390px 视口范围）** |
+| 原 M3 总计划：“打开新增弹窗并预填、触发导出” | **NOT COMPLETE / NOT ACCEPTED**：prefill 与 requestExport 仍在 §九后续批次，未实现；不能用第一批 PASS 替代 |
+| 目标环境与真机 | **EXCLUDED BY USER / NOT COVERED**：UAT/prod 按用户指示不测；真机未测 |
+| M2 数据问答、M4 公有云 LLM | **NOT IN SCOPE** |
 
 ---
 
 ## 七、文件变更清单
 
-**后端（ruoyi-ai 10 项 + ruoyi-framework 1 项）**
+**后端（ruoyi-ai 14 项 + ruoyi-framework 1 项）**
 
 1. `domain/assistant/AssistantAction.java`：新增 dialogKey/tabKey/confirm 三字段（无载荷类）
-2. `service/PseudoAssistantProvider.java`：两意图动作构建与无权限回退
+2. `service/PseudoAssistantProvider.java`：运动员新增、成绩导入、报告生成的弹窗动作，combo 只读页签及无权限回退（修订 25–26）
 3. `domain/assistant/AssistantActionFeedback.java`：反馈请求 DTO（新，仅传输/交叉校验用；含 confirmed 布尔与 result 四值枚举）
 4. `domain/ApmsAssistantActionLog.java`：动作回执域对象（新，confirmed/result 两字段）
 5. `persistence/ApmsAssistantActionLogMapper.java` + `resources/mapper/rpa/ApmsAssistantActionLogMapper.xml`（新，insert/幂等查询）；既有 `ApmsAssistantLogMapper(.xml)` 增加 `selectByMessageId`（不带 status 条件）与 `updateStatusIfCurrent`（expected 条件更新，返回 0/1）
@@ -800,6 +955,8 @@ PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 9. `stream/AssistantStreamService.java`：Terminal 增 PROCESSING、StreamContext 增 terminalLock；两阶段状态机——insert(rows>0，含 DuplicateKey 重读) → 锁内检查点发送 → DB 条件更新仲裁（3 次锁外退避重试，rows==1 才发 done）；`transitionTo` 锁内统一回调（条件 update + 补偿 insert 重复键重读收敛）；openDialog 抑制保留；事件协议与线程池不动
 10. `patches/patch-1.0-261219094343.sql`：版本守卫 + 新表 DDL（完整组合枚举 CHECK 三条、uk_message_id）+ 幂等放宽 `apms_assistant_log` 的 chk_assistant_status 加入 processing（用户已在 dev 执行）
 11. `ruoyi-framework/.../JwtAuthenticationTokenFilter.java`（运行验收新增）：`shouldNotFilterAsyncDispatch()` 返回 false，修复 SSE ASYNC 二次分派匿名拒绝导致连接不关闭
+12. `ruoyi-ai/pom.xml` + `src/test/.../AssistantStreamServiceTest.java`（2026-12-20 新增）：JUnit Jupiter/Surefire 测试设施与 14 项状态机服务层回归
+13. `src/test/.../PseudoAssistantProviderTest.java`：9 项 COMBO_SCORE、IMPORT_RESULT、REPORT_GENERATE/REPORT_DOWNLOAD 权限与回退规则
 
 **前端（12 项）**
 
@@ -807,12 +964,12 @@ PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 2. `src/ai/index.js`、`src/ai-stub/index.js`：透出注册 API，空桩同形
 3. `assistantActions.js`：`runOpenDialog` 序列、页签白名单、`isActionFinished()` 锁定集合（含 interrupted）与纯函数
 4. `assistantSession.js`：payload v2——持久化 sessionId/actionState/messageId，load 返回形态改 `{ sessionId, messages }`，兼容旧 payload；`saveAssistantSession` 改返回 boolean；另增待发反馈队列（独立 storage 键、owner 校验、上限 10、FIFO）
-5. `assistantStore.js`：确认/取消/执行状态机（含终态守卫）、`setActionState()` 统一转换入口并返回 persist 结果（赋值即 persist，running 先落盘后执行；openDialog 落盘失败中止、navigate 放行）、initialize 将 running 映射为 interrupted、反馈上报与待发队列冲刷；`send()` 在 push 后使用 reactive proxy，保证 SSE 动作变更驱动渲染（修订 22）
+5. `assistantStore.js`：确认/取消/执行状态机（含终态守卫）、`setActionState()` 统一转换入口并返回 persist 结果（赋值即 persist，running 先落盘后执行；openDialog 落盘失败中止、navigate 放行）、initialize 将 running 映射为 interrupted、反馈上报与待发队列冲刷；`send()` 在 push 后使用 reactive proxy，保证 SSE 动作变更驱动渲染（修订 22）；`clear()` 清空后重新 initialize，避免 initialized=false 导致后续动作被存储闸门误拦截（修订 27）；流返回但无 done/error 时统一标记中断并解除 loading，避免异常 EOF 永久等待（修订 28）
 6. `AssistantMessage.vue`：内联确认条、锁定态按钮禁用与状态文案（含「执行中断」）
-7. `assistantClient.js`：`postActionFeedback`（demo 短路；缺 messageId 的历史消息跳过上报；400 不重试、404/429/5xx/网络错误有界退避重试 3 次）
-8. `assistantDemo.js`：新动作同构
-9. `views/apms/athlete/index.vue`、`views/apms/dispatch/index.vue`、`views/apms/testResult/index.vue`：注册/注销
-10. `.trae/demo-tests/assistant.mjs`：新增用例（持久化往返、写入时机 spy、running→interrupted 恢复、重试分类、待发队列、SSE reactive effect 失效回归、跨账号在途动作隔离、同账号清空审计、no-perm 契约，共 29 项）
+7. `assistantClient.js`：`postActionFeedback`（demo 短路；缺 messageId 的历史消息跳过上报；400 不重试、404/429/5xx/网络错误有界退避重试 3 次）；`streamChat` 增加 195s 总超时、调用方 abort 区分及统一监听器/定时器清理（修订 28）
+8. `assistantDemo.js`：新动作同构，含 COMBO_SCORE 只读 score 导航与 REPORT_GENERATE 空弹窗（修订 25–26）
+9. `views/apms/athlete/index.vue`、`views/apms/dispatch/index.vue`、`views/apms/testResult/index.vue`：注册/注销；`views/apms/comboDispatch/index.vue` 增加 score 页签注册；`views/apms/report/index.vue` 增加 report-generate-dialog 注册（修订 26）
+10. `.trae/demo-tests/assistant.mjs`：新增用例（持久化往返、写入时机 spy、running→interrupted 恢复、重试分类、待发队列、SSE reactive effect 失效回归、跨账号在途动作隔离、同账号清空审计、no-perm 契约、页签与报告弹窗执行器、清空会话后重新初始化、无 done/error 的 EOF 收尾回归，共 36 项）
 11. `.trae/INDEX.md`：登记本文档入口
 
 ---
@@ -856,6 +1013,6 @@ PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 ## 九、后续批次（不在本次范围）
 
-- 第二批：`requestExport` 受控导出、combo-dispatch 页签切换；运动员上下文弹窗（如运动员维度成绩录入）落地时**才首次引入** prefill 可选字段（含 athleteId）与 actionRegistry 的 payload 形参，届时同步扩展协议表、DTO 与桩测，保持向后兼容；
+- 第二批：combo-dispatch `score` 只读页签切换与 REPORT_GENERATE 空弹窗已完成并通过 super 浏览器验证（修订 25–26）；`requestExport` 暂未实现——现有下载依赖具体 reportId，通用列表无导出接口，需先明确对象来源、数据范围、权限、频控、文件留存与审计，不能把“导出报告”直接映射为“生成报告”；运动员上下文弹窗（如运动员维度成绩录入）落地时**才首次引入** prefill 可选字段（含 athleteId）与 actionRegistry 的 payload 形参，届时同步扩展协议表、DTO 与桩测，保持向后兼容；
 - M2：只读数据问答（注意 `@DataScope` 必须在请求线程预取）；
 - M4：`AgentAssistantProvider` 接公有云 LLM（function-calling 工具目录直接复用本文语义键），后续切机密推理 API。

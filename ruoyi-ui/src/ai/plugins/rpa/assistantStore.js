@@ -193,6 +193,16 @@ const useAssistantStore = defineStore('assistant', {
           signal: this.abortController.signal,
           onEvent: (event, data) => this.handleEvent(reply, event, data)
         })
+        // EOF 不等于 done/error：代理截断、服务端超时后连接异常关闭都可能让 parseSse 正常结束。
+        // 若不收口，loading/pending 会永久保持，确认条也可能看似可再次执行。
+        if (!reply.streamEnded) {
+          reply.error = '助手响应中断，请稍后重试'
+          reply.streamEnded = true
+          this.stopTyping()
+          reply.pending = false
+          this.loading = false
+          this.persist()
+        }
       } catch (e) {
         if (e && e.name === 'AbortError') {
           reply.stopped = true
@@ -516,11 +526,12 @@ const useAssistantStore = defineStore('assistant', {
       savePendingFeedback(userStore.id, merged)
     },
 
-    clear() {
+    async clear() {
       // 只清空会话内容，不关闭面板（用户在助手内点垃圾桶后应停留在空态，可继续选建议/提问）。
-      // resetSession 会把 suggestions/能力表一并清掉，这里重新预热，让空态建议 chip 恢复。
+      // resetSession 同时会撤销 initialized；必须重新绑定当前账号，否则后续 running 无法落盘，
+      // openDialog 会被持久化闸门误判为存储故障。initialize 也会重新加载能力表与建议。
       this.resetSession(false)
-      this.loadCapabilities()
+      await this.initialize()
     },
 
     resetSession(close = false, clearStorage = true) {

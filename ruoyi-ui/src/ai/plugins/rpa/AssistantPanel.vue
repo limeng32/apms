@@ -328,6 +328,10 @@ function onMaskClick() {
     border-radius: 16px 16px 0 0;
     animation: as-sheet-in 0.18s ease-out;
   }
+  .as-input {
+    /* iOS WKWebView 对聚焦时字号 <16px 的输入框会自动放大页面。 */
+    font-size: 16px;
+  }
   @keyframes as-sheet-in {
     from { transform: translateY(16px); opacity: 0.7; }
     to { transform: translateY(0); opacity: 1; }

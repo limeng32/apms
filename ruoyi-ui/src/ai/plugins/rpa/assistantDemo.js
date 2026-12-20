@@ -61,7 +61,7 @@ function matchIntent(question) {
   if (/导入成绩|成绩导入|批量导入|体测导入|导入体测|导入测试|测试成绩|体测|csv|excel|xlsx|导入/.test(q)) return 'IMPORT_RESULT'
   if (/组合评分|组合分|组合模型|加权|t分/.test(q)) return 'COMBO_SCORE'
   if (/rtp|参训状态|红黄绿|评估处置/.test(q)) return 'RTP_EDIT'
-  if (/生成报告|报告生成|新建报告|重新生成/.test(q)) return 'REPORT_GENERATE'
+  if (/生成(?:一份|个)?报告|报告生成|新建(?:一份)?报告|重新生成/.test(q)) return 'REPORT_GENERATE'
   if (/报告下载|下载报告|pdf下载|下载pdf|导出报告|报告在哪|在哪下载|报告|下载/.test(q)) return 'REPORT_DOWNLOAD'
   return 'FALLBACK'
 }
@@ -89,13 +89,30 @@ function actionFor(intent) {
       confirm: true
     }
   }
+  if (intent === 'REPORT_GENERATE') {
+    return {
+      type: 'openDialog',
+      path: '/analytics/report-center',
+      label: '打开生成新报告弹窗',
+      dialogKey: 'report-generate-dialog',
+      requiresPerm: ['apms:report:generate'],
+      confirm: true
+    }
+  }
+  if (intent === 'COMBO_SCORE') {
+    // 只读切页：不打开批量计算弹窗，也不需要 calculate 权限
+    return {
+      type: 'navigate',
+      path: '/testings/combo-dispatch',
+      label: '打开评分记录',
+      tabKey: 'score'
+    }
+  }
   const map = {
     // 数据查询类只导航到花名册（行内档案无默认可见锚点，按严格一致原则不带 highlightKey）
     ATHLETE_PROFILE: ['/athletes/roster', '打开花名册查看张志远档案'],
     PHV_HOW: ['/athletes/growth', '打开青训发育监控'],
-    COMBO_SCORE: ['/testings/combo-dispatch', '打开组合测试调度'],
     RTP_EDIT: ['/healthcare/alert-center', '打开健康预警中心'],
-    REPORT_GENERATE: ['/analytics/report-center', '打开报告中心'],
     REPORT_DOWNLOAD: ['/analytics/report-center', '打开报告中心']
   }
   const entry = map[intent]

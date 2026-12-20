@@ -46,6 +46,7 @@ import TestModelPage from '@/views/apms/testModel/index.vue'
 import ComboModelPage from '@/views/apms/comboModel/index.vue'
 import ComboScorePage from '@/views/apms/comboScore/index.vue'
 import ReadOnlyBlock from '@/components/ReadOnlyBlock/index.vue'
+import { registerRpaAction, unregisterRpaAction } from '@ai'
 
 const TABS = [
   { key: 'model', label: '测试模型' },
@@ -99,6 +100,11 @@ watch(() => route.query.tab, (v) => {
     if (wasLoaded) refreshActiveTab(key)
   }
 })
+
+// RPA：navigate + tabKey=score 只切到「评分记录」，不自动打开批量计算弹窗或执行计算
+const rpaScoreTabHandler = () => switchTab('score')
+onMounted(() => registerRpaAction('combo-score-tab', rpaScoreTabHandler))
+onUnmounted(() => unregisterRpaAction('combo-score-tab', rpaScoreTabHandler))
 </script>
 
 <style lang="scss" scoped>

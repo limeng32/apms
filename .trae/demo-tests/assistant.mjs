@@ -16,10 +16,20 @@ const { parseSse } = await import(pathToFileURL(`${SRC}/assistantSse.js`).href)
  * 业务模块含 `@/` 别名与 Vue 依赖，Node 无法直接解析；
  * 仅对纯函数测试做源码级导入替换（去掉 vue/permission/registry 依赖）后以 data URL 加载。
  */
-async function loadPureActions() {
+async function loadPureActions({ withRegistry = false } = {}) {
   const fs = await import('node:fs/promises')
   let source = await fs.readFile(`${SRC}/assistantActions.js`, 'utf8')
-  source = source.replace(/^import .*$/gm, '')
+  if (withRegistry) {
+    source = source.replace("import { nextTick } from 'vue'",
+      'const nextTick = async () => {}')
+    source = source.replace("import { checkPermi } from '@/utils/permission'",
+      'const checkPermi = () => true')
+    source = source.replace('const WAIT_TIMEOUT_MS = 5000', 'const WAIT_TIMEOUT_MS = 80')
+    source = source.replace("from './actionRegistry'",
+      `from '${pathToFileURL(`${SRC}/actionRegistry.js`).href}'`)
+  } else {
+    source = source.replace(/^import .*$/gm, '')
+  }
   return import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
 }
 
@@ -152,7 +162,32 @@ await test('新增运动员下发 athlete-add-dialog / confirm / requiresPerm，
   }
 })
 
-await test('导入成绩下发 result-import-dialog + tabKey=result；报告/组合仍只导航', async () => {
+await test('生成报告下发 report-generate-dialog；下载报告仍只导航', async () => {
+  const generateEvents = []
+  await demo.demoChatStream({ message: '生成一份报告' }, {
+    onEvent: (event, data) => generateEvents.push([event, data])
+  })
+  const generateAction = generateEvents.find(([e]) => e === 'action')[1]
+  assert.equal(generateAction.type, 'openDialog')
+  assert.equal(generateAction.path, '/analytics/report-center')
+  assert.equal(generateAction.dialogKey, 'report-generate-dialog')
+  assert.equal(generateAction.confirm, true)
+  assert.deepEqual(generateAction.requiresPerm, ['apms:report:generate'])
+  assert.equal(generateAction.tabKey, undefined)
+  for (const forbidden of ['prefill', 'payload', 'reportType', 'athleteId']) {
+    assert.equal(generateAction[forbidden], undefined, `不得预填 ${forbidden}`)
+  }
+
+  const downloadEvents = []
+  await demo.demoChatStream({ message: '下载报告' }, {
+    onEvent: (event, data) => downloadEvents.push([event, data])
+  })
+  const downloadAction = downloadEvents.find(([e]) => e === 'action')[1]
+  assert.equal(downloadAction.type, 'navigate')
+  assert.equal(downloadAction.dialogKey, undefined)
+})
+
+await test('导入成绩下发 result-import-dialog + tabKey=result；组合评分只导航到 score 页签', async () => {
   const importEvents = []
   await demo.demoChatStream({ message: '怎么导入成绩' }, {
     onEvent: (event, data) => importEvents.push([event, data])
@@ -165,20 +200,29 @@ await test('导入成绩下发 result-import-dialog + tabKey=result；报告/组
   assert.equal(importAction.confirm, true)
   assert.deepEqual(importAction.requiresPerm, ['apms:testResult:add'])
 
-  for (const [message, path] of [
-    ['报告在哪下载', '/analytics/report-center'],
-    ['组合评分怎么算', '/testings/combo-dispatch']
-  ]) {
-    const events = []
-    await demo.demoChatStream({ message }, {
-      onEvent: (event, data) => events.push([event, data])
-    })
-    const action = (events.find(([e]) => e === 'action') || [])[1]
-    assert.equal(action.type, 'navigate')
-    assert.equal(action.path, path)
-    assert.equal(action.dialogKey, undefined)
-    assert.equal(action.highlightKey, undefined)
-  }
+  const comboEvents = []
+  await demo.demoChatStream({ message: '组合评分怎么算' }, {
+    onEvent: (event, data) => comboEvents.push([event, data])
+  })
+  const comboAction = comboEvents.find(([e]) => e === 'action')[1]
+  assert.equal(comboAction.type, 'navigate')
+  assert.equal(comboAction.path, '/testings/combo-dispatch')
+  assert.equal(comboAction.tabKey, 'score')
+  assert.equal(comboAction.dialogKey, undefined)
+  assert.equal(comboAction.confirm, undefined)
+  assert.equal(comboAction.requiresPerm, undefined)
+  assert.equal(comboAction.highlightKey, undefined)
+
+  const reportEvents = []
+  await demo.demoChatStream({ message: '报告在哪下载' }, {
+    onEvent: (event, data) => reportEvents.push([event, data])
+  })
+  const reportAction = reportEvents.find(([e]) => e === 'action')[1]
+  assert.equal(reportAction.type, 'navigate')
+  assert.equal(reportAction.path, '/analytics/report-center')
+  assert.equal(reportAction.tabKey, undefined)
+  assert.equal(reportAction.dialogKey, undefined)
+  assert.equal(reportAction.highlightKey, undefined)
 })
 
 await test('推荐问法的口语短语必须命中正确意图（语序/插入字）', async () => {
@@ -285,6 +329,122 @@ await test('actionRegistry：注册/重复注册/注销/未知键/无参执行/�
 })
 
 const actionsPure = await loadPureActions()
+const actionsWithRegistry = await loadPureActions({ withRegistry: true })
+
+function actionContext(path = '/testings/combo-dispatch') {
+  const current = { path }
+  const pushed = []
+  return {
+    current,
+    pushed,
+    actionSeq: 1,
+    allowedPaths: new Set([
+      '/testings/combo-dispatch',
+      '/testings/dispatch',
+      '/analytics/report-center',
+      '/athletes/roster'
+    ]),
+    router: {
+      currentRoute: { value: current },
+      resolve: () => ({
+        matched: [{ name: 'ApmsComboDispatch', path: '/testings/combo-dispatch' }],
+        name: 'ApmsComboDispatch'
+      }),
+      push: async target => {
+        pushed.push(target)
+        current.path = target
+      }
+    }
+  }
+}
+
+await test('navigate + tabKey=score 调用 combo-score-tab，只切页且不打开计算弹窗', async () => {
+  registry.clearRpaActions()
+  const calls = []
+  registry.registerRpaAction('combo-score-tab', () => calls.push('score-tab'))
+  const ctx = actionContext()
+
+  const result = await actionsWithRegistry.runAction({
+    type: 'navigate',
+    path: '/testings/combo-dispatch',
+    label: '打开评分记录',
+    tabKey: 'score'
+  }, ctx)
+
+  assert.deepEqual(result, { ok: true, highlighted: false, tabSwitched: true })
+  assert.deepEqual(calls, ['score-tab'])
+  assert.deepEqual(ctx.pushed, ['/testings/combo-dispatch'])
+  assert.equal(registry.hasRpaAction('combo-calculate-dialog'), false)
+  registry.clearRpaActions()
+})
+
+await test('未注册的宿主页签等待后失败；未知 tabKey 立即拒绝且不执行其他处理器', async () => {
+  registry.clearRpaActions()
+  const ctx = actionContext()
+  const missing = await actionsWithRegistry.runAction({
+    type: 'navigate', path: '/testings/combo-dispatch', tabKey: 'score'
+  }, { ...ctx, actionSeq: 1, isCurrent: () => true })
+  // 未注册时等待 5s；用例只验证失败语义，避免拉长测试可临时注册一个失败处理器之外的路径。
+  assert.equal(missing.ok, false)
+  assert.ok(['tab-not-ready', 'superseded'].includes(missing.reason))
+
+  const unknown = await actionsWithRegistry.runAction({
+    type: 'navigate', path: '/testings/combo-dispatch', tabKey: 'combo'
+  }, ctx)
+  assert.deepEqual(unknown, { ok: false, reason: 'tab-not-allowed' })
+  registry.clearRpaActions()
+}, 10000)
+
+await test('dispatch result 页签在 openDialog 前执行；navigate 不携带 tab 时不切页', async () => {
+  registry.clearRpaActions()
+  const calls = []
+  registry.registerRpaAction('dispatch-result-tab', () => calls.push('result-tab'))
+  registry.registerRpaAction('result-import-dialog', () => calls.push('import-dialog'))
+  const ctx = actionContext('/testings/dispatch')
+
+  const opened = await actionsWithRegistry.runAction({
+    type: 'openDialog',
+    path: '/testings/dispatch',
+    tabKey: 'result',
+    dialogKey: 'result-import-dialog',
+    confirm: true,
+    requiresPerm: ['apms:testResult:add']
+  }, ctx)
+  assert.equal(opened.ok, true)
+  assert.deepEqual(calls, ['result-tab', 'import-dialog'])
+
+  calls.length = 0
+  const plain = await actionsWithRegistry.runAction({
+    type: 'navigate', path: '/testings/dispatch'
+  }, ctx)
+  assert.equal(plain.ok, true)
+  assert.deepEqual(calls, [])
+  registry.clearRpaActions()
+})
+
+await test('report-generate-dialog 经注册表打开，零载荷且不触发生成接口', async () => {
+  registry.clearRpaActions()
+  const calls = []
+  registry.registerRpaAction('report-generate-dialog', () => calls.push('empty-generate-dialog'))
+  const ctx = actionContext('/analytics/report-center')
+  ctx.router.resolve = () => ({
+    matched: [{ name: 'ApmsReport', path: '/analytics/report-center' }],
+    name: 'ApmsReport'
+  })
+
+  const result = await actionsWithRegistry.runAction({
+    type: 'openDialog',
+    path: '/analytics/report-center',
+    dialogKey: 'report-generate-dialog',
+    confirm: true,
+    requiresPerm: ['apms:report:generate']
+  }, ctx)
+
+  assert.equal(result.ok, true)
+  assert.deepEqual(calls, ['empty-generate-dialog'])
+  assert.deepEqual(ctx.pushed, ['/analytics/report-center'])
+  registry.clearRpaActions()
+})
 
 await test('isActionFinished：七个锁定态，空态/awaiting-confirm/running 不锁定', () => {
   for (const s of ['opened', 'cancelled', 'failed', 'no-perm', 'navigated', 'highlighted', 'interrupted']) {
@@ -698,6 +858,33 @@ await test('navigate：running 落盘失败仍执行（只读放行），终态�
   assert.equal(globalThis.__feedbackCalls.length, 0, '导航无回执')
 })
 
+await test('清空会话后重新 initialized，后续 openDialog 的 running 仍可落盘并执行', async () => {
+  const map = installControllableStorage()
+  globalThis.__runCalls = []
+  globalThis.__feedbackCalls = []
+  setActivePinia(createPinia())
+  const store = useStore()
+  await store.initialize()
+  store.messages.push(dialogMessage({ actionState: 'cancelled' }))
+  store.persist()
+
+  await store.clear()
+  assert.equal(store.initialized, true, 'clear 后必须重新绑定当前账号会话')
+  assert.equal(store.owner.userId, '7')
+  assert.equal(store.messages.length, 0)
+  assert.equal(map.has('apms_assistant_session'), false)
+
+  const msg = dialogMessage({ id: 'after-clear', messageId: 'srv-after-clear' })
+  store.messages.push(msg)
+  await store.confirmAction(msg)
+  assert.equal(globalThis.__runCalls.length, 1, '不得被误判为存储故障而零执行')
+  assert.equal(msg.actionState, 'opened')
+  assert.equal(msg.actionError, '')
+  assert.equal(globalThis.__feedbackCalls.at(-1).result, 'opened')
+  const saved = JSON.parse(map.get('apms_assistant_session'))
+  assert.equal(saved.messages[0].actionState, 'opened')
+})
+
 await test('反馈：400 不重试；5xx 重试 3 次后入队；401 立即停止且不入队；重开面板冲刷成功', async () => {
   installControllableStorage()
   globalThis.__feedbackCalls = []
@@ -839,6 +1026,30 @@ await test('SSE 写入响应式代理：action 到达后 computed 立即失效�
   assert.ok(tracked.includes('type'), `action.type 必须触发 effect，实际: ${tracked.join(',')}`)
   assert.equal(reply.pending, false)
   runners.forEach(stop => stop())
+  store.stopTyping()
+})
+
+await test('SSE 无 done/error 直接 EOF：解除 loading/pending 并保留可确认动作，不永久等待', async () => {
+  installControllableStorage()
+  const streamImpl = `
+    onEvent('meta', { messageId: 'srv-eof' });
+    onEvent('delta', { text: '指引' });
+    onEvent('action', {
+      type: 'openDialog', path: '/athletes/roster', label: '打开新建运动员档案弹窗',
+      dialogKey: 'athlete-add-dialog', confirm: true
+    });`
+  const eofStore = await loadStoreHarness(actionsPureUrl, { streamImpl })
+  setActivePinia(createPinia())
+  const store = eofStore()
+  await store.initialize()
+  await store.send('怎么新增运动员')
+  const reply = store.messages[1]
+  assert.equal(reply.streamEnded, true)
+  assert.equal(reply.pending, false)
+  assert.equal(store.loading, false)
+  assert.match(reply.error, /响应中断/)
+  assert.equal(reply.actionState, 'awaiting-confirm', '已收到的受控动作不应因 EOF 被抹掉')
+  assert.equal(reply.messageId, 'srv-eof')
   store.stopTyping()
 })
 

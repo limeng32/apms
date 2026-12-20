@@ -30,15 +30,18 @@ export function isValidFeedbackDecision(confirmed, result) {
   return false
 }
 
-/** dispatch 页签白名单：首批只允许 result（其余页签后续按同机制扩展） */
+/** 页签语义键白名单：只登记助手可切换的页签，不接受页面选择器或任意 key */
 const TAB_HANDLERS = {
   '/testings/dispatch': {
     result: 'dispatch-result-tab'
+  },
+  '/testings/combo-dispatch': {
+    score: 'combo-score-tab'
   }
 }
 
 /** 允许经助手打开的弹窗语义键（与后端 §3.2 注册表一致，仅用于未知键提前失败） */
-const DIALOG_KEYS = new Set(['athlete-add-dialog', 'result-import-dialog'])
+const DIALOG_KEYS = new Set(['athlete-add-dialog', 'result-import-dialog', 'report-generate-dialog'])
 
 function normalizePath(path) {
   if (!path) return ''
@@ -140,6 +143,29 @@ function validateRoute(action, ctx) {
 }
 
 /**
+ * 执行受控页签切换。handler 由目标宿主页面注册，key 必须命中 TAB_HANDLERS。
+ * @returns {Promise<{ok:boolean, reason?:string, error?:string}>}
+ */
+async function runTabSwitch(action, path, { isCurrent, onTarget }) {
+  const cancelled = () => !isCurrent() || !onTarget()
+  const tabHandler = action.tabKey && TAB_HANDLERS[path] && TAB_HANDLERS[path][action.tabKey]
+  if (!tabHandler) return { ok: false, reason: 'tab-not-allowed' }
+
+  const tabReady = await waitRpaAction(tabHandler, {
+    timeoutMs: WAIT_TIMEOUT_MS,
+    isCancelled: cancelled
+  })
+  if (!tabReady) return { ok: false, reason: cancelled() ? 'superseded' : 'tab-not-ready' }
+  if (!isCurrent()) return { ok: false, reason: 'superseded' }
+  const switched = await runRpaAction(tabHandler)
+  if (!switched.ok) return { ok: false, reason: 'tab-switch-failed', error: switched.error }
+  await nextTick()
+  if (!isCurrent()) return { ok: false, reason: 'superseded' }
+  if (!onTarget()) return { ok: false, reason: 'not-on-target' }
+  return { ok: true }
+}
+
+/**
  * 执行 openDialog：导航 → 可选切页签 → 等懒挂载处理器 → 权限复核 → 打开空弹窗。
  * 全程零入参；任何一步失败只返回原因，不抛错。
  */
@@ -155,17 +181,8 @@ export async function runOpenDialog(action, ctx, normalizedPath) {
   if (!onTarget()) return { ok: false, reason: 'not-on-target' }
 
   if (action.tabKey) {
-    const tabHandler = TAB_HANDLERS[path] && TAB_HANDLERS[path][action.tabKey]
-    if (!tabHandler) return { ok: false, reason: 'tab-not-allowed' }
-    const tabReady = await waitRpaAction(tabHandler, {
-      timeoutMs: WAIT_TIMEOUT_MS,
-      isCancelled: cancelled
-    })
-    if (!tabReady) return { ok: false, reason: cancelled() ? 'superseded' : 'tab-not-ready' }
-    if (!isCurrent()) return { ok: false, reason: 'superseded' }
-    const switched = await runRpaAction(tabHandler)
-    if (!switched.ok) return { ok: false, reason: 'tab-switch-failed', error: switched.error }
-    await nextTick()
+    const switched = await runTabSwitch(action, path, { isCurrent, onTarget })
+    if (!switched.ok) return switched
   }
 
   const dialogKey = action.dialogKey
@@ -209,14 +226,18 @@ export async function runAction(action, ctx) {
 
   const seq = ctx.actionSeq
   const isCurrent = () => (ctx.isCurrent ? ctx.isCurrent() : seq === ctx.actionSeq)
+  const onTarget = () => normalizePath(ctx.router.currentRoute.value.path) === path
   await ctx.router.push(path)
   if (!isCurrent()) return { ok: false, reason: 'superseded' }
-  if (normalizePath(ctx.router.currentRoute.value.path) !== path) {
-    return { ok: false, reason: 'not-on-target' }
+  if (!onTarget()) return { ok: false, reason: 'not-on-target' }
+
+  if (action.tabKey) {
+    const switched = await runTabSwitch(action, path, { isCurrent, onTarget })
+    if (!switched.ok) return switched
   }
 
   if (!action.highlightKey) {
-    return { ok: true, highlighted: false }
+    return { ok: true, highlighted: false, tabSwitched: !!action.tabKey }
   }
   if (action.requiresPerm && !checkPermi(action.requiresPerm)) {
     return { ok: true, highlighted: false, reason: 'no-perm' }
