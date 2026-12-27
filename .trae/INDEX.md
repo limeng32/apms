@@ -35,7 +35,7 @@
 | [batch_import_plan](./documents/batch_import_plan.md) | **implemented（主体）**：两阶段导入；安全/幂等边界仍须代码审查 |
 | [dashboard_bigscreen_plan](./documents/dashboard_bigscreen_plan.md) | **implemented（主体）**：数据驾驶舱大屏门面 |
 | [rpa_assistant_plan](./documents/rpa_assistant_plan.md) | **implemented M1**：正文保留旧端点历史，顶部迁移说明优先 |
-| [rpa_controlled_action_plan](./documents/rpa-controlled-action-plan.md) | **第一批受控动作本地验收通过；原 M3 全量未完成（2026-12-20，修订 30）**：42 项助手 Node、58 项 demo、23 项 Java 通过；三岗/网络/MySQL/刷新/H5 已验。P1 已修：异常流须 done 后才能确认；已有运动员/报告/导入弹窗时 RPA 拒绝重复初始化并保留草稿、参数和预览，落 failed/dialog-already-open，不误报 opened。UAT/prod 不测；prefill 与 requestExport 未实现，不能签原 M3 全量通过。详见 §6.8–6.11、§九 |
+| [rpa_controlled_action_plan](./documents/rpa-controlled-action-plan.md) | **M3 第二批已落地（2026-12-26，修订 31）**：44 项助手 Node、58 项 demo、23 项 Java 通过。第一批三个空弹窗 + P1 安全修复（done 守卫、弹窗占用保护）已验；第二批 prefill 协议字段 + 成绩录入弹窗消费者已打通，requestExport 降级为导航+高亮下载锚点不自动下载。真实 athleteId 语义解析属 M4 LLM 职责。UAT/prod 不测。详见 §6.8–6.12、§九 |
 | [edition_split_plan](./documents/edition_split_plan.md) | **implemented（主要链路）**：Standard/AI 双构建；部署实测另行验收 |
 | [trial_demo_plan](./documents/trial_demo_plan.md) | **已实现代码、待按文档执行目标环境验收**：退出到正式站 `/` |
 | [designer_undo_import_plan](./documents/designer_undo_import_plan.md) | **approved? 否：待批**；不能据此认定 Undo/Redo 已实现 |

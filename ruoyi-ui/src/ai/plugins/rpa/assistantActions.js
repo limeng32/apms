@@ -6,7 +6,9 @@ const HIGHLIGHT_CLASS = 'rk-assistant-highlight'
 const WAIT_TIMEOUT_MS = 5000
 
 const TARGETS = {
-  'athlete-add': '[data-rpa="athlete-add"]'
+  'athlete-add': '[data-rpa="athlete-add"]',
+  // requestExport：只高亮「下载 PDF 报告」锚点，不自动下载
+  'report-download': '[data-rpa="report-download"]'
 }
 
 /** 与后端 result 枚举逐字一致的四个受控动作终态 + 导航终态 + 客户端内部 interrupted */
@@ -41,7 +43,7 @@ const TAB_HANDLERS = {
 }
 
 /** 允许经助手打开的弹窗语义键（与后端 §3.2 注册表一致，仅用于未知键提前失败） */
-const DIALOG_KEYS = new Set(['athlete-add-dialog', 'result-import-dialog', 'report-generate-dialog'])
+const DIALOG_KEYS = new Set(['athlete-add-dialog', 'result-import-dialog', 'report-generate-dialog', 'result-entry-dialog'])
 
 function normalizePath(path) {
   if (!path) return ''
@@ -166,8 +168,9 @@ async function runTabSwitch(action, path, { isCurrent, onTarget }) {
 }
 
 /**
- * 执行 openDialog：导航 → 可选切页签 → 等懒挂载处理器 → 权限复核 → 打开空弹窗。
- * 全程零入参；任何一步失败只返回原因，不抛错。
+ * 执行 openDialog：导航 → 可选切页签 → 等懒挂载处理器 → 权限复核 → 打开弹窗。
+ * 第一批零入参；第二批起把 action.prefill（如 athleteId）作为可选 payload 透传给处理器，
+ * 弹窗可据此预填运动员身份。任何一步失败只返回原因，不抛错。
  */
 export async function runOpenDialog(action, ctx, normalizedPath) {
   const path = normalizedPath || normalizePath(action.path)
@@ -201,7 +204,8 @@ export async function runOpenDialog(action, ctx, normalizedPath) {
     return { ok: false, reason: 'no-perm' }
   }
 
-  const opened = await runRpaAction(dialogKey)
+  // 第二批起：把 prefill（如 athleteId）透传给处理器；第一批 handler 忽略 payload
+  const opened = await runRpaAction(dialogKey, action.prefill || null)
   if (!opened.ok) {
     return { ok: false, reason: opened.reason || 'dialog-open-failed', error: opened.error }
   }

@@ -62,6 +62,7 @@ function matchIntent(question) {
   if (/组合评分|组合分|组合模型|加权|t分/.test(q)) return 'COMBO_SCORE'
   if (/rtp|参训状态|红黄绿|评估处置/.test(q)) return 'RTP_EDIT'
   if (/生成(?:一份|个)?报告|报告生成|新建(?:一份)?报告|重新生成/.test(q)) return 'REPORT_GENERATE'
+  if (/手动录入成绩|录入成绩|成绩录入|补录成绩|手动录入/.test(q)) return 'RESULT_ENTRY'
   if (/报告下载|下载报告|pdf下载|下载pdf|导出报告|报告在哪|在哪下载|报告|下载/.test(q)) return 'REPORT_DOWNLOAD'
   return 'FALLBACK'
 }
@@ -99,6 +100,19 @@ function actionFor(intent) {
       confirm: true
     }
   }
+  if (intent === 'RESULT_ENTRY') {
+    // 第二批 prefill：自由录成绩弹窗。demo 无真实 athleteId 解析（属 M4 上下文职责），
+    // 此处仅打通协议字段→注册表→弹窗预填链路；预填为空时 openFree 退化为自由选择运动员。
+    return {
+      type: 'openDialog',
+      path: '/testings/dispatch',
+      label: '打开成绩手动录入弹窗',
+      tabKey: 'result',
+      dialogKey: 'result-entry-dialog',
+      requiresPerm: ['apms:testResult:add'],
+      confirm: true
+    }
+  }
   if (intent === 'COMBO_SCORE') {
     // 只读切页：不打开批量计算弹窗，也不需要 calculate 权限
     return {
@@ -113,11 +127,14 @@ function actionFor(intent) {
     ATHLETE_PROFILE: ['/athletes/roster', '打开花名册查看张志远档案'],
     PHV_HOW: ['/athletes/growth', '打开青训发育监控'],
     RTP_EDIT: ['/healthcare/alert-center', '打开健康预警中心'],
-    REPORT_DOWNLOAD: ['/analytics/report-center', '打开报告中心']
+    // requestExport：不自动下载，只导航到报告中心并高亮「下载 PDF 报告」锚点（无锚点时优雅降级）
+    REPORT_DOWNLOAD: ['/analytics/report-center', '打开报告中心，定位下载按钮']
   }
   const entry = map[intent]
   if (!entry) return null
-  return { type: 'navigate', path: entry[0], label: entry[1] }
+  const action = { type: 'navigate', path: entry[0], label: entry[1] }
+  if (intent === 'REPORT_DOWNLOAD') action.highlightKey = 'report-download'
+  return action
 }
 
 export function demoCapabilities() {

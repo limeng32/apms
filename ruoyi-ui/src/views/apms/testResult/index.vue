@@ -407,6 +407,20 @@ const rpaImportDialogHandler = () => importDialogRef.value?.open()
 onMounted(() => registerRpaAction('result-import-dialog', rpaImportDialogHandler))
 onUnmounted(() => unregisterRpaAction('result-import-dialog', rpaImportDialogHandler))
 
+// RPA 受控动作（第二批 prefill）：自由录成绩弹窗，把上下文 athleteId 透传给 openFree 预填运动员；
+// 弹窗已打开时拒绝重复初始化，避免覆盖用户已选/已填内容。
+const rpaEntryDialogHandler = (payload = {}) => {
+  const dialog = entryDialogRef.value
+  if (!dialog) return { ok: false, reason: 'dialog-not-ready' }
+  if (dialog.visible) {
+    proxy.$modal.msgWarning('请先完成或关闭当前成绩录入，助手不会覆盖已填写内容')
+    return { ok: false, reason: 'dialog-already-open' }
+  }
+  return dialog.openFree(payload)
+}
+onMounted(() => registerRpaAction('result-entry-dialog', rpaEntryDialogHandler))
+onUnmounted(() => unregisterRpaAction('result-entry-dialog', rpaEntryDialogHandler))
+
 // ========= 列表批量选择/删除 =========
 const selectedIds = reactive({})     // id -> true（跨页保留）
 const selectedCount = computed(() => Object.keys(selectedIds).filter(k => selectedIds[k]).length)

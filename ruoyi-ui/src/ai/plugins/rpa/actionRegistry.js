@@ -65,16 +65,19 @@ export function waitRpaAction(key, { timeoutMs = 5000, isCancelled } = {}) {
 }
 
 /**
- * 执行处理器（零参）。未知键/同步或异步异常统一转为失败结果，不抛未捕获异常。
+ * 执行处理器，可携带可选上下文 payload（第二批起的 prefill，如 athleteId）。
+ * 未知键/同步或异步异常统一转为失败结果，不抛未捕获异常。
  * 处理器可返回 { ok:false, reason } 主动拒绝执行（例如弹窗已占用，拒绝重置表单）；
- * 未返回失败对象的既有处理器仍按成功处理。
+ * 未返回失败对象的既有处理器仍按成功处理。第一批零参 handler 忽略 payload，行为不变。
+ * @param {string} key
+ * @param {object} [payload] 可选上下文预填载荷，透传给 handler
  * @returns {Promise<{ok:boolean, reason?:string, error?:string}>}
  */
-export async function runRpaAction(key) {
+export async function runRpaAction(key, payload) {
   const handler = handlers.get(key)
   if (!handler) return { ok: false, reason: 'handler-not-found' }
   try {
-    const result = await handler()
+    const result = await handler(payload)
     if (result && result.ok === false) {
       return {
         ok: false,

@@ -209,7 +209,7 @@
 
               <!-- 下载 -->
               <div v-if="current.filePath" class="rp-download-bar">
-                <button type="button" class="rk-btn rk-btn-sm rk-btn-primary" @click="handleDownload(current)"
+                <button type="button" class="rk-btn rk-btn-sm rk-btn-primary" data-rpa="report-download" @click="handleDownload(current)"
                         v-hasPermi="['apms:report:download']">
                   <el-icon><Download /></el-icon>下载 PDF 报告
                 </button>

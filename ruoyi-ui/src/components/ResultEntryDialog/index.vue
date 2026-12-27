@@ -424,8 +424,12 @@ async function hydrateEdit(d) {
   }
 }
 
-/** 方案二入口：结果页自由录 */
-async function openFree() {
+/**
+ * 方案二入口：结果页自由录。
+ * @param {{ athleteId?: number|string }} [opts] 第二批 RPA prefill：传入 athleteId 时预填运动员身份，
+ *   不传则与原行为一致（自由选择运动员）。
+ */
+async function openFree(opts = {}) {
   mode.value = 'free'
   Object.assign(ctx, { taskId: null, taskName: '', athleteId: null, athleteName: '' })
   Object.assign(form, { taskId: null, athleteId: null, measureDate: today(), sessionKey: '', freeModelId: null })
@@ -436,6 +440,15 @@ async function openFree() {
   visible.value = true
   await ensureBaseOptions()
   await loadItems()
+  // RPA 上下文预填：拿到运动员身份，避免用户手动再选一次
+  if (opts && opts.athleteId != null && opts.athleteId !== '') {
+    const id = Number(opts.athleteId)
+    const hit = athleteOptions.value.find(a => Number(a.athleteId) === id)
+    form.athleteId = id
+    ctx.athleteId = id
+    ctx.athleteName = hit?.name || ''
+    await loadExisting()
+  }
 }
 
 async function ensureBaseOptions() {
@@ -781,7 +794,7 @@ function reset() {
   Object.assign(device, { visible: false, loading: false, key: '', error: '' })
 }
 
-defineExpose({ openForTask, openFree, openEdit })
+defineExpose({ openForTask, openFree, openEdit, visible })
 </script>
 
 <style lang="scss" scoped>

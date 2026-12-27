@@ -42,6 +42,7 @@
 > 28. **真实专岗/网络/数据库/H5 验收与流 EOF 兜底**：用户明确授权继续验收后，由其在独立浏览器手工输入现有三岗密码（Agent 不接触密码/token），教练、测量员、队医各 4 条真实 UI 用例全部符合权限矩阵；教练确认时临时撤销 `athlete:add` 的 no-perm 路径通过。Slow 3G 5 轮、503→503→200、持续 503/429 入队后恢复、401/登出清理、FIFO 上限 10、running 刷新 interrupted、真实 sessionStorage 失败闸门均通过。`apms-dev` 四种合法/三种非法决策、processing/unknown 状态及补丁幂等通过；仅对 `M3ACCEPT` 问题生效的临时触发器验证 insert 抑制 openDialog、navigate 容错、update 三次重试与持续失败留 processing，完成后所有临时行/触发器/计数表清零。H5 390×844 发现输入框 13px（iOS 聚焦可能放大），仅在 ≤768px 改 16px。180s 真实超时加人工行锁场景暴露“连接 EOF 但无 done/error 时前端永久 loading”：`send()` 现在统一收尾，`assistantClient` 增加 195s 总超时与调用方 abort 区分；新增 EOF Node 回归，共 36 项。服务端 onTimeout 后追加 error 的尝试被既有状态机测试否决（超时夺权后不得再发事件），已完整撤回，Java 23/23 保持通过。按用户后续指示，UAT/生产不测试；无真机，390px 触摸模拟不等同 iPhone/Android 真机。详见 §6.9。
 > 29. **P1 修复：异常流之后不得确认未执行的 openDialog**：修订 28 的 EOF 收尾只解除 loading，仍保留 awaiting-confirm，且回归测试错误地要求“保留可确认动作”，与后端“审计未收敛则不发 done”的安全契约不一致。现新增 `doneReceived` 并随会话持久化：只有正常 `done` 才允许确认/取消；`error`（含 AUDIT_UNAVAILABLE）、无 done 的 EOF、网络异常、done 前用户停止均把未执行 openDialog 锁为客户端 `interrupted`，展开完整正文并提示手动操作，不伪造 cancelled/failed 回执；`confirmAction/cancelAction` 同步增加 Store 守卫，组件不再显示确认条。navigate 不要求 done，维持只读容错；done 已到、仅停止打字展示不撤销资格。旧会话缺少 doneReceived 的未确认 openDialog 恢复即锁定，已执行终态与 running→interrupted 语义不变。助手 Node 39/39、demo 58/58、Java 23/23；真实 MySQL update 故障下 AUDIT_UNAVAILABLE 显示禁用按钮、直接调用 Store 零弹窗/零回执，正常 done 报告动作仍 opened 且反馈 200。见 §6.10。
 > 30. **P1 修复：已有业务弹窗时禁止 RPA 重新初始化而清空未保存成果**：运动员新增/编辑共用 `open`，报告生成使用 `showGenDialog`，导入组件 `open()` 会清空 file/preview/result；原 RPA 处理器无条件调用，可能覆盖草稿、已选报告参数或已校验预览。现三个入口在可见弹窗已打开时直接返回 `{ ok:false, reason:'dialog-already-open' }` 并提示先完成当前操作，不调用 reset/openGen/resetState；空闲时原有打开行为不变。`runRpaAction` 识别处理器主动返回的失败，执行器据此落 `failed/dialog-already-open` 并发送合法 failed 回执，不再伪报 `opened`；助手保留打开并显示“未执行·已有弹窗”。Alt+A 本身不强制关闭业务弹窗，无需全局快捷键拦截。Node 42/42、demo 58/58、Java 23/23；真实浏览器确认运动员未保存姓名、报告“任务报告”类型及导入第 2 步测试预览均原样保留，零保存/生成/导入请求，关闭后正常新增和生成仍 opened。见 §6.11。
+> 31. **M3 第二批落地：prefill 协议字段 + 成绩录入弹窗消费者；requestExport 降级为导航高亮**：按 §九 既定边界首次引入可选 `prefill`（`AssistantAction.Preload.athleteId`，NON_NULL 向后兼容），`actionRegistry.runRpaAction` 升级为 `(key, payload)`，`runOpenDialog` 把 `action.prefill` 透传给处理器，第一批零参 handler 忽略 payload 行为不变。真实消费者为既有「手动录入」弹窗 `ResultEntryDialog.openFree({ athleteId })`——传入 athleteId 时预填运动员身份，不传退化为自由选择；testResult 页新增 `result-entry-dialog` 注册并复用 `dialog-already-open` 占用保护（defineExpose 补 `visible`）。requestExport 按用户决策**不自动下载**：复用 `REPORT_DOWNLOAD` navigate，给详情「下载 PDF 报告」按钮加 `data-rpa="report-download"` 锚点并在 TARGETS 注册，无锚点时 `anchor-not-found` 优雅降级。真实 athleteId 解析（“给张三录成绩”→id）仍属 M4 LLM 上下文职责，本批只打通协议→注册表→弹窗链路。Node 44/44、demo 58/58、Java 23/23，双构建通过。见 §6.12。
 
 ---
 
@@ -937,7 +938,7 @@ mvn -pl ruoyi-ai -Dtest=AssistantStreamServiceTest test
 | 层级 | 判定 |
 |---|---|
 | 第一批：三个空对象 openDialog、combo score 只读页签、确认/取消、反馈/持久化/安全闸门 | **PASS（本地 dev、super + 三岗、真实网络/DB 故障注入与 390px 视口范围）** |
-| 原 M3 总计划：“打开新增弹窗并预填、触发导出” | **NOT COMPLETE / NOT ACCEPTED**：prefill 与 requestExport 仍在 §九后续批次，未实现；不能用第一批 PASS 替代 |
+| 原 M3 总计划：“打开新增弹窗并预填、触发导出” | **第二批已落地（修订 31）**：prefill 协议字段 + 成绩录入弹窗消费者已打通；requestExport 按用户决策降级为导航+高亮下载锚点，不自动下载。剩余的真实 athleteId 语义解析属 M4 LLM 上下文职责；本批不再标记为 NOT COMPLETE |
 | 目标环境与真机 | **EXCLUDED BY USER / NOT COVERED**：UAT/prod 按用户指示不测；真机未测 |
 | M2 数据问答、M4 公有云 LLM | **NOT IN SCOPE** |
 
@@ -1002,11 +1003,43 @@ Alt+A 只切换助手面板，不关闭业务弹窗，因此无需也不应全�
 
 ---
 
+### 6.12 2026-12-26 M3 第二批：prefill 协议 + 成绩录入弹窗消费者 + requestExport 导航高亮
+
+#### 既定边界落地
+
+按 §九 与用户拍板，本批只做两件事，不新增动作类型、不自动下载、不接 LLM：
+
+| 子项 | 决策 | 落点 |
+|---|---|---|
+| prefill（athleteId） | 首次引入可选字段，向后兼容；真实消费者为「手动录入」成绩弹窗 | `AssistantAction.Preload.athleteId` → `runRpaAction(key, payload)` → `ResultEntryDialog.openFree({ athleteId })` |
+| requestExport | 不自动下载，只导航到报告中心并高亮下载按钮 | `REPORT_DOWNLOAD` navigate + `data-rpa="report-download"` 锚点 |
+
+#### 行为契约
+
+1. **协议向后兼容**：`AssistantAction` 新增可选 `prefill`（`@JsonInclude(NON_NULL)`），第一批零入参动作序列化后逐键不变；后端 PseudoAssistantProvider 本批不下发 prefill，仅 DTO 具备该能力。
+2. **注册表 payload 形参**：`runRpaAction(key, payload)` 把 `action.prefill` 透传给处理器；既有零参 handler 声明 `()` 会忽略入参，行为完全不变。
+3. **openFree 预填**：传入 athleteId 时预填 `form.athleteId`/运动员名并 `loadExisting()`；不传则与原自由录一致（用户手动选运动员）。`defineExpose` 补 `visible`，供占用守卫判定。
+4. **占用保护复用**：`result-entry-dialog` 处理器沿用修订 30 的 `dialog-already-open` 语义——弹窗已打开时不重复初始化，避免覆盖已填内容。
+5. **requestExport 优雅降级**：锚点不存在（无已选报告/无 filePath）时返回 `anchor-not-found`，仅导航成功，非错误、不弹窗、不下载。
+
+#### 诚实边界
+
+- 真实 athleteId 语义解析（“给张三录成绩”→ athleteId）**未实现**，属 M4 LLM 上下文职责；本批只打通“协议字段→注册表→弹窗预填”链路。
+- requestExport 不解决“导出哪份对象”，与原计划一致——没有通用列表导出接口，下载必须绑定 reportId。
+
+#### 验证证据
+
+- Node **44/44**：新增 prefill 透传（带 athleteId 原样到达、无 prefill 退化 null 兼容旧 handler）、report-download 锚点与 TARGETS 注册契约；下载类问法 highlightKey=`report-download`，其余导航不带锚点。
+- 全量 demo **58/58**、Java **23/23**（DTO 编译通过）。
+- `build:ai`、`build:standard` 串行通过，GetDiagnostics 0；未修改 SQL、权限或审计结构。
+
+---
+
 ## 七、文件变更清单
 
 **后端（ruoyi-ai 14 项 + ruoyi-framework 1 项）**
 
-1. `domain/assistant/AssistantAction.java`：新增 dialogKey/tabKey/confirm 三字段（无载荷类）
+1. `domain/assistant/AssistantAction.java`：新增 dialogKey/tabKey/confirm 三字段（无载荷类）；第二批起新增可选 `prefill`（Preload.athleteId，NON_NULL 向后兼容）
 2. `service/PseudoAssistantProvider.java`：运动员新增、成绩导入、报告生成的弹窗动作，combo 只读页签及无权限回退（修订 25–26）
 3. `domain/assistant/AssistantActionFeedback.java`：反馈请求 DTO（新，仅传输/交叉校验用；含 confirmed 布尔与 result 四值枚举）
 4. `domain/ApmsAssistantActionLog.java`：动作回执域对象（新，confirmed/result 两字段）
@@ -1022,16 +1055,16 @@ Alt+A 只切换助手面板，不关闭业务弹窗，因此无需也不应全�
 
 **前端（12 项）**
 
-1. `src/ai/plugins/rpa/actionRegistry.js`（新）
+1. `src/ai/plugins/rpa/actionRegistry.js`（新）：第二批起 `runRpaAction(key, payload)` 支持可选上下文预填载荷透传
 2. `src/ai/index.js`、`src/ai-stub/index.js`：透出注册 API，空桩同形
-3. `assistantActions.js`：`runOpenDialog` 序列、页签白名单、`isActionFinished()` 锁定集合（含 interrupted）与纯函数
+3. `assistantActions.js`：`runOpenDialog` 序列、页签白名单、`isActionFinished()` 锁定集合（含 interrupted）与纯函数；第二批起把 `action.prefill` 透传给处理器，TARGETS 注册 `report-download` 下载锚点（修订 31）
 4. `assistantSession.js`：payload v2——持久化 sessionId/actionState/messageId，load 返回形态改 `{ sessionId, messages }`，兼容旧 payload；`saveAssistantSession` 改返回 boolean；另增待发反馈队列（独立 storage 键、owner 校验、上限 10、FIFO）
 5. `assistantStore.js`：确认/取消/执行状态机（含终态守卫）、`setActionState()` 统一转换入口并返回 persist 结果（赋值即 persist，running 先落盘后执行；openDialog 落盘失败中止、navigate 放行）、initialize 将 running 映射为 interrupted、反馈上报与待发队列冲刷；`send()` 在 push 后使用 reactive proxy，保证 SSE 动作变更驱动渲染（修订 22）；`clear()` 清空后重新 initialize，避免 initialized=false 导致后续动作被存储闸门误拦截（修订 27）；流返回但无 done/error 时统一解除 loading（修订 28）；`doneReceived` 作为 openDialog 确认/取消的必要条件，error/EOF/stop 时锁定未执行动作且 navigate 不受影响（修订 29）
 6. `AssistantMessage.vue`：内联确认条、锁定态按钮禁用与状态文案（含「执行中断」）
 7. `assistantClient.js`：`postActionFeedback`（demo 短路；缺 messageId 的历史消息跳过上报；400 不重试、404/429/5xx/网络错误有界退避重试 3 次）；`streamChat` 增加 195s 总超时、调用方 abort 区分及统一监听器/定时器清理（修订 28）
-8. `assistantDemo.js`：新动作同构，含 COMBO_SCORE 只读 score 导航与 REPORT_GENERATE 空弹窗（修订 25–26）
-9. `views/apms/athlete/index.vue`、`views/apms/dispatch/index.vue`、`views/apms/testResult/index.vue`：注册/注销；`views/apms/comboDispatch/index.vue` 增加 score 页签注册；`views/apms/report/index.vue` 增加 report-generate-dialog 注册（修订 26）；运动员/报告 RPA 入口增加已打开保护，`components/ImportPreviewDialog/index.vue` 的 `open()` 对所有重复打开请求保留现有文件与预览（修订 30）
-10. `.trae/demo-tests/assistant.mjs`：新增用例（持久化往返、写入时机 spy、running→interrupted 恢复、重试分类、待发队列、SSE reactive effect 失效回归、跨账号在途动作隔离、同账号清空审计、no-perm 契约、页签与报告弹窗执行器、清空会话后重新初始化、无 done/error 的 EOF 收尾、AUDIT_UNAVAILABLE/stop 锁定、navigate 容错、done 后停止展示、旧会话迁移与弹窗占用拒绝回归，共 42 项）
+8. `assistantDemo.js`：新动作同构，含 COMBO_SCORE 只读 score 导航与 REPORT_GENERATE 空弹窗（修订 25–26）；新增 RESULT_ENTRY 自由录弹窗意图，REPORT_DOWNLOAD 补 `report-download` 高亮锚点（修订 31）
+9. `views/apms/athlete/index.vue`、`views/apms/dispatch/index.vue`、`views/apms/testResult/index.vue`：注册/注销；`views/apms/comboDispatch/index.vue` 增加 score 页签注册；`views/apms/report/index.vue` 增加 report-generate-dialog 注册（修订 26）；运动员/报告 RPA 入口增加已打开保护，`components/ImportPreviewDialog/index.vue` 的 `open()` 对所有重复打开请求保留现有文件与预览（修订 30）；`views/apms/testResult/index.vue` 新增 `result-entry-dialog` 注册并透传 prefill，`components/ResultEntryDialog/index.vue` 的 `openFree({ athleteId })` 支持预填运动员身份、defineExpose 补 visible，`views/apms/report/index.vue` 详情下载按钮加 `data-rpa="report-download"`（修订 31）
+10. `.trae/demo-tests/assistant.mjs`：新增用例（持久化往返、写入时机 spy、running→interrupted 恢复、重试分类、待发队列、SSE reactive effect 失效回归、跨账号在途动作隔离、同账号清空审计、no-perm 契约、页签与报告弹窗执行器、清空会话后重新初始化、无 done/error 的 EOF 收尾、AUDIT_UNAVAILABLE/stop 锁定、navigate 容错、done 后停止展示、旧会话迁移、弹窗占用拒绝、prefill 透传与 report-download 锚点契约回归，共 44 项）
 11. `.trae/INDEX.md`：登记本文档入口
 
 ---
@@ -1075,6 +1108,6 @@ Alt+A 只切换助手面板，不关闭业务弹窗，因此无需也不应全�
 
 ## 九、后续批次（不在本次范围）
 
-- 第二批：combo-dispatch `score` 只读页签切换与 REPORT_GENERATE 空弹窗已完成并通过 super 浏览器验证（修订 25–26）；`requestExport` 暂未实现——现有下载依赖具体 reportId，通用列表无导出接口，需先明确对象来源、数据范围、权限、频控、文件留存与审计，不能把“导出报告”直接映射为“生成报告”；运动员上下文弹窗（如运动员维度成绩录入）落地时**才首次引入** prefill 可选字段（含 athleteId）与 actionRegistry 的 payload 形参，届时同步扩展协议表、DTO 与桩测，保持向后兼容；
+- 第二批：combo-dispatch `score` 只读页签切换与 REPORT_GENERATE 空弹窗已完成并通过 super 浏览器验证（修订 25–26）；prefill 协议字段与成绩录入弹窗消费者已落地（修订 31）——`AssistantAction.Preload.athleteId` 首次引入，`actionRegistry.runRpaAction` 升级为 `(key, payload)`，`ResultEntryDialog.openFree({ athleteId })` 预填运动员身份，`result-entry-dialog` 注册并复用占用保护；requestExport 按用户决策降级为导航+高亮「下载 PDF 报告」锚点，不自动下载；真实 athleteId 解析仍属 M4 LLM 上下文职责。
 - M2：只读数据问答（注意 `@DataScope` 必须在请求线程预取）；
 - M4：`AgentAssistantProvider` 接公有云 LLM（function-calling 工具目录直接复用本文语义键），后续切机密推理 API。

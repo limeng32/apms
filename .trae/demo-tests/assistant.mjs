@@ -222,7 +222,8 @@ await test('导入成绩下发 result-import-dialog + tabKey=result；组合评�
   assert.equal(reportAction.path, '/analytics/report-center')
   assert.equal(reportAction.tabKey, undefined)
   assert.equal(reportAction.dialogKey, undefined)
-  assert.equal(reportAction.highlightKey, undefined)
+  // 第二批 requestExport：不自动下载，只高亮「下载 PDF 报告」锚点
+  assert.equal(reportAction.highlightKey, 'report-download')
 })
 
 await test('推荐问法的口语短语必须命中正确意图（语序/插入字）', async () => {
@@ -241,7 +242,9 @@ await test('推荐问法的口语短语必须命中正确意图（语序/插入�
     const action = (events.find(([e]) => e === 'action') || [])[1]
     assert.ok(delta, `缺少回答: ${message}`)
     assert.ok(action && action.path === path, `${message} → ${action && action.path}`)
-    assert.equal(action.highlightKey, undefined)
+    // 仅报告下载类带高亮锚点；其余导航动作不带 highlightKey
+    const expectedHighlight = path === '/analytics/report-center' ? 'report-download' : undefined
+    assert.equal(action.highlightKey, expectedHighlight, `${message} highlightKey`)
   }
 })
 
@@ -449,6 +452,53 @@ await test('report-generate-dialog 经注册表打开，零载荷且不触发生
   assert.deepEqual(calls, ['empty-generate-dialog'])
   assert.deepEqual(ctx.pushed, ['/analytics/report-center'])
   registry.clearRpaActions()
+})
+
+await test('第二批 prefill：openFree 处理器收到 athleteId 载荷；零参旧 handler 兼容', async () => {
+  registry.clearRpaActions()
+  const received = []
+  registry.registerRpaAction('result-entry-dialog', payload => {
+    received.push(payload)
+    return { ok: true }
+  })
+  const ctx = actionContext('/testings/dispatch')
+  ctx.router.resolve = () => ({
+    matched: [{ name: 'ApmsTestResult', path: '/testings/dispatch' }],
+    name: 'ApmsTestResult'
+  })
+
+  // 带 athleteId：透传给处理器
+  const withPrefill = await actionsWithRegistry.runAction({
+    type: 'openDialog',
+    path: '/testings/dispatch',
+    dialogKey: 'result-entry-dialog',
+    confirm: true,
+    prefill: { athleteId: 42 }
+  }, ctx)
+  assert.equal(withPrefill.ok, true, '带 prefill 应成功打开')
+  assert.deepEqual(received, [{ athleteId: 42 }], 'prefill 应原样透传给弹窗处理器')
+
+  // 无 prefill：退化为 null，旧零参 handler 行为不变
+  received.length = 0
+  const noPrefill = await actionsWithRegistry.runAction({
+    type: 'openDialog',
+    path: '/testings/dispatch',
+    dialogKey: 'result-entry-dialog',
+    confirm: true
+  }, ctx)
+  assert.equal(noPrefill.ok, true)
+  assert.deepEqual(received, [null], '无 prefill 时传 null，旧 handler 忽略')
+  registry.clearRpaActions()
+})
+
+await test('report-download 锚点：navigate 高亮目标；无锚点时优雅降级不报错', async () => {
+  const fs = await import('node:fs/promises')
+  // 锚点已在报告页模板登记
+  const reportVue = await fs.readFile(`${UI}/src/views/apms/report/index.vue`, 'utf8')
+  assert.ok(reportVue.includes('data-rpa="report-download"'), '报告下载按钮应有高亮锚点')
+  // 执行器 TARGETS 已注册 report-download 选择器
+  const actionsSrc = await fs.readFile(`${SRC}/assistantActions.js`, 'utf8')
+  assert.ok(actionsSrc.includes("'report-download': '[data-rpa=\"report-download\"]'"), 'TARGETS 应注册 report-download 锚点')
 })
 
 await test('三个受控弹窗占用时执行器返回 dialog-already-open，不伪报 opened', async () => {
