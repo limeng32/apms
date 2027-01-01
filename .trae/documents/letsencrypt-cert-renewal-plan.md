@@ -1,7 +1,7 @@
 # Let’s Encrypt 证书替换与自动续签方案
 
 > 文档类别：实施方案
-> 决策状态：草案（域名范围、提醒邮箱和接入层待确认）
+> 决策状态：草案（域名范围、注册邮箱/告警接收方式和接入层待确认）
 > 实现状态：未开始
 > 适用范围：正式 ECS `39.97.246.69` 上的 Nginx；不涉及本机 UAT、M4 助手或应用业务代码
 > 依据：2027-01-01 对仓库部署脚本与公网 DNS/HTTP 的只读检查；Certbot 官方 webroot/renew 文档
@@ -22,7 +22,7 @@
 - 不更换服务器、负载均衡、CDN、DNS 托管商或域名注册商。
 - 不默认申请通配符证书；通配符需要 DNS-01 和阿里云 DNS API 凭据，另行评估。
 - 不修改 HTTPS 业务路由、API 反代、TLS 协议版本或前端构建产物。
-- 不把证书私钥、Let’s Encrypt account key、阿里云 AccessKey 或提醒邮箱之外的敏感信息提交到 Git。
+- 不把证书私钥、Let’s Encrypt account key、阿里云 AccessKey、告警 Webhook 或注册邮箱等敏感/个人信息提交到 Git。
 - 不部署或测试 UAT/prod；实际生产切换须由用户明确授权后执行。
 
 ## 2. 现状与已核实前置条件
@@ -81,8 +81,10 @@
 1. **`www.aoti.apms.top` 是否保留**
    - 保留：先添加指向 `39.97.246.69` 的 A 记录，并验证公网解析；
    - 暂不保留：`aoti.apms.top` 证书只包含裸域，现有 Nginx server_name 可暂时保留 www，但 www 在 DNS 恢复前仍无法访问。
-2. **证书提醒邮箱**：用于 Let’s Encrypt 到期/账号通知；若不提供，使用 Certbot 的无邮箱注册参数并记录该决定。
-3. **接入层**：确认域名是否直接解析到本 ECS，前面没有 CDN、SLB、WAF 或其他代理。若存在，需要额外在对应平台配置证书和 HTTP-01 回源规则。
+2. **ACME 注册邮箱与告警接收方式**
+   - Let’s Encrypt 已于 **2025-06-04** 停止证书到期提醒邮件服务，并删除 ACME 账户关联邮箱；注册邮箱**不能**用于到期告警，仅可按 Certbot 要求作为账户标识，或选择不提供。
+   - 必须另行确定自建告警接收方式：优先复用现有运维群机器人 Webhook，或发送到指定运维邮箱（若服务器已有可靠邮件发送能力）。只写本地日志不算“主动告警”。
+3. **接入层**：确认域名是否直接解析到本 ECS，前面没有 CDN、SLB、WAF 或其他代理。若存在，需要额外在对应平台配置证书和 HTTP-01 回源规则；每日检查也应探测用户实际访问的接入层域名。
 4. **密钥类型**：推荐 ECDSA；若希望尽量少改现有部署检查，也可先使用 RSA，再单独优化公钥匹配逻辑。
 
 ## 4. 推荐技术方案
@@ -127,19 +129,79 @@ Certbot 原始文件保留在：
 续签钩子只在证书实际续签成功后运行，负责：
 
 1. 根据 `RENEWED_LINEAGE` 确定 cert-name；
-2. 同步 `fullchain.pem` 和 `privkey.pem` 到对应 APMS 目录；
-3. 校验证书链、私钥匹配和权限；
+2. **先校验后替换**：读取新 `fullchain.pem/privkey.pem`，验证证书可解析、证书与私钥公钥匹配、SAN 包含预期域名；校验失败则在改动生产文件前退出；
+3. 将新文件写入同目录临时文件并设置 `fullchain=644`、`privkey=600`，使用 `mv` 原子替换；**禁止先 `cp` 覆盖一半再校验**；替换前保留上一版证书和私钥备份；
 4. 执行 `nginx -t`；
-5. 校验成功后 `systemctl reload nginx`；
-6. 失败时输出明确错误到日志，不打印私钥或完整敏感内容。
+5. 校验成功后 `systemctl reload nginx`，并确认 reload 命令成功；
+6. 若替换后 `nginx -t` 或 reload 失败，立即恢复上一版完整证书/私钥，再次 `nginx -t && systemctl reload nginx`；恢复失败也要醒目标记为紧急故障；
+7. 任何同步、校验、reload 或回滚失败均非零退出、写日志并立即触发一次运维告警；不得吞掉错误后返回 0。注意：Certbot 不一定因钩子失败返回非零，因此不能只依赖 `certbot renew` 的退出码；
+8. 钩子自身日志统一写入 `/var/log/apms-certbot-deploy.log`（同时保留 Certbot 自身输出），每条记录至少包含时间、cert-name、同步结果、`nginx -t`、reload、回滚和告警结果，不打印私钥或完整敏感内容。
+
+即使钩子完全没有被执行，4.4 的每日线上巡检也必须独立发现“Certbot 已续期但 Nginx 仍使用旧证书”的风险。
 
 日常检查命令：
 
 ```bash
 sudo certbot certificates
-sudo certbot renew --dry-run
+# --dry-run 默认不执行 deploy-hook；验收同步/reload 必须显式加 --run-deploy-hooks。
+# 此时钩子使用当前有效证书，不会把 staging 临时证书部署到生产。
+sudo certbot renew --dry-run --run-deploy-hooks
 systemctl list-timers | grep -i certbot
 ```
+
+注意：`--run-deploy-hooks` 只解决“钩子是否被执行”的问题，**不能单独证明同步脚本和 Nginx reload 成功**。验收还必须检查钩子自身日志中的成功记录、目标证书文件更新时间/公钥指纹，以及 Nginx 对外实际提供的证书；详见阶段 E/F。
+
+只读核对示例（将 `<cert-name>`、`<域名>` 替换为实际值；比较输出的指纹，不输出私钥）：
+
+```bash
+sudo tail -n 100 /var/log/apms-certbot-deploy.log
+sudo openssl x509 -in "/etc/letsencrypt/live/<cert-name>/fullchain.pem" \
+  -noout -serial -fingerprint -sha256
+sudo openssl x509 -in "/etc/nginx/ssl/<cert-name>/fullchain.pem" \
+  -noout -serial -fingerprint -sha256
+echo | openssl s_client -connect "<域名>:443" -servername "<域名>" 2>/dev/null \
+  | openssl x509 -noout -serial -fingerprint -sha256
+```
+
+三次输出应指向同一张当前有效叶子证书；若前面存在 CDN/SLB，第三条命令验证的是接入层证书，不能直接与 ECS 文件比较，需改为在接入层核对。
+
+### 4.4 每日线上证书巡检与主动告警
+
+新增一个独立于 Certbot 续签结果的只读巡检脚本（建议 `deploy/check-tls-expiry.sh` 并安装到 `/usr/local/sbin/`），由 root cron 或 systemd timer **每日执行一次**。不引入 Prometheus、Grafana 或其他监控平台。
+
+#### 探测对象
+
+- 直接对用户实际访问的每个域名执行 TLS 握手并读取**线上叶子证书**，而不是只检查 `/etc/letsencrypt/live/` 或 `/etc/nginx/ssl/` 文件；
+- 默认检查 `aoti.apms.top`、`www.apms.top`、`apms.top`；`www.aoti.apms.top` 仅在 DNS 已启用并纳入证书后加入；
+- 若前面有 CDN/SLB，探测公网域名即可覆盖用户真实证书，同时明确此时 ECS 文件指纹不能代表线上证书；
+- 每个域名记录：探测时间、是否成功、issuer、SAN、notAfter、剩余天数、证书序列号/SHA-256 指纹。
+
+#### 告警规则
+
+| 情况 | 级别 | 行为 |
+|---|---|---|
+| 剩余有效期 **< 14 天** | warning | 主动告警，提示立即检查 Certbot 与 deploy-hook；不得等到即将过期才首次通知 |
+| 剩余有效期 **< 3 天**、已过期、TLS 握手失败或证书链不受信任 | critical | 每日持续主动告警，按紧急故障处理 |
+| 线上证书与 `/etc/letsencrypt/live/<cert-name>/` 当前证书序列号不一致，且新证书已签发超过宽限期（建议 24 小时） | critical | 明确提示“Certbot 可能已续期，但线上 Nginx/接入层仍使用旧证书” |
+| 巡检脚本自身缺少 `openssl`/网络超时/配置错误 | error | 必须主动告警或写入可被既有运维日志监控发现的错误；不得静默退出 0 |
+
+14 天是最低预警线；考虑当前 Let’s Encrypt 证书为 90 天且通常提前约 30 天续签，可同时保留“续签失败”立即告警。未来若切换到更短有效期证书，应重新评估阈值和每日检查频率。
+
+#### 告警去重与恢复
+
+- 状态保存在 `/var/lib/apms-tls-check/state`（不含私钥、Token 或个人敏感信息）；
+- 同一域名、同一级别、同一原因**每 24 小时最多提醒一次**，critical 可提高频率（如每 6 小时）；
+- 剩余天数跨越更严重阈值或证书指纹变化时立即再次告警；
+- 所有域名恢复正常、证书已更新且线上指纹一致后，发送一次“已恢复”通知并清除对应告警状态；
+- 告警通道复用第 3 节确认的运维群机器人或运维邮箱。Webhook/邮箱凭据放在 root 仅可读的配置文件（建议 `600`），不得写入 Git；
+- 每日结果同时追加到 `/var/log/apms-tls-check.log`，但日志不能替代主动告警。
+
+#### 最小测试要求
+
+- 使用 `openssl x509 -enddate` 无法直接伪造线上时间时，可让脚本支持注入测试证书目录/测试端点，生成剩余 **15 天、13 天、2 天、0 天**的短期测试证书验证阈值；
+- 验证握手失败、证书链失败、Certbot 新证书与线上旧证书不一致时均产生对应级别；
+- 验证重复执行不会在 24 小时内重复轰炸，恢复后只发送一次恢复通知；
+- 使用测试 Webhook/接收端确认“告警实际发出”，不能只验证脚本打印了一段文本；测试消息不得包含任何密钥或敏感业务数据。
 
 ## 5. 实施任务与顺序
 
@@ -152,7 +214,9 @@ systemctl list-timers | grep -i certbot
   - 目标服务器使用 `letsencrypt` 时，`build.sh` 跳过 `.trae/CA` 上传；
   - `deploy.sh` 忽略并清理旧 `upload/ssl` 暂存目录，不覆盖 `/etc/nginx/ssl` 中由 Certbot 钩子维护的文件。
 - [ ] 将证书/私钥匹配检查改为兼容 RSA 与 ECDSA 的公钥指纹比较。
-- [ ] 所有 shell 变量使用 `${name}`，避免 `set -u` 与中文相邻导致 unbound variable；执行 `bash -n deploy/build.sh deploy/deploy.sh`。
+- [ ] 编写 deploy-hook：先校验完整新证书/私钥，再通过同目录临时文件 + `mv` 原子替换；失败保留/恢复上一版，非零退出、写日志并触发告警。
+- [ ] 编写每日线上巡检脚本：TLS 握手读取实际证书、14 天 warning / 3 天 critical、续签后线上旧证书不一致检测、去重与恢复通知；告警凭据不入库。
+- [ ] 所有 shell 变量使用 `${name}`，避免 `set -u` 与中文相邻导致 unbound variable；执行 `bash -n deploy/build.sh deploy/deploy.sh` 及新增脚本的语法检查。
 - [ ] 本地检查 Nginx 配置 diff，确认除 ACME 验证和必要注释外，不改变业务路由。
 
 ### 阶段 B：服务器备份与预检
@@ -161,7 +225,7 @@ systemctl list-timers | grep -i certbot
 - [ ] 备份 `/etc/nginx/ssl/`、`/etc/letsencrypt/`（如已存在）和 `/etc/nginx/conf.d/apms.conf`。
 - [ ] 执行 `sudo nginx -t`，确保变更前配置有效。
 - [ ] 确认 80 端口公网可达，检查阿里云安全组和本机防火墙。
-- [ ] 安装 Certbot 及所需 Nginx 插件；本方案只使用 webroot，不依赖插件自动改配置。
+- [ ] 安装 Certbot 及所需 Nginx 插件；本方案只使用 webroot，不依赖插件自动改配置。确认 `certbot renew --help` 支持 `--run-deploy-hooks`；若版本过旧先升级，不能用不带该参数的 dry-run 代替钩子验收。
 
 ### 阶段 C：开放 ACME 验证路径
 
@@ -173,7 +237,7 @@ systemctl list-timers | grep -i certbot
 
 ### 阶段 D：staging 验证与正式签发
 
-- [ ] 先对完整域名集合执行 Let’s Encrypt staging 或 dry-run 验证，避免频繁失败触发正式限额。
+- [ ] 首次签发前，先对完整域名集合执行 Let’s Encrypt staging 或 dry-run 验证，避免频繁失败触发正式限额；此阶段尚未安装生产 deploy-hook，不把该结果计为自动续签验收。
 - [ ] staging 成功后正式申请两张证书；`www.aoti.apms.top` 仅在 DNS 已就绪时加入。
 - [ ] 不删除或覆盖旧阿里云证书备份。
 - [ ] 将新证书同步到 APMS 路径，保持 `fullchain.pem=644`、`privkey.pem=600`、目录权限符合最小暴露原则。
@@ -182,19 +246,23 @@ systemctl list-timers | grep -i certbot
 ### 阶段 E：自动续签与发版防覆盖
 
 - [ ] 安装并启用 deploy-hook，检查脚本权限为 root 可执行。
-- [ ] 执行 `sudo certbot renew --dry-run`，确认模拟续签和钩子成功。
+- [ ] 执行 `sudo certbot renew --dry-run --run-deploy-hooks`，确认模拟续签和 deploy-hook 均执行；普通 `--dry-run` 的退出码不能作为钩子验收证据。
+- [ ] 检查 deploy-hook 自身日志：每个 cert-name 都有本次执行的开始/成功记录、`nginx -t` 通过及 reload 成功；不得只有 Certbot 的 “dry run succeeded” 而没有钩子记录。
+- [ ] 比较 `/etc/letsencrypt/live/<cert-name>/fullchain.pem` 与 `/etc/nginx/ssl/<cert-name>/fullchain.pem` 的公钥指纹/证书序列号，确认同步逻辑使用当前有效证书且目标文件一致；不得误把 staging 临时证书写入生产路径。
 - [ ] 启用 Certbot timer 或配置唯一 cron，并确认下次运行时间。
+- [ ] 安装每日线上巡检 timer/cron，确认首次执行成功、日志产生且无配置错误；用测试证书端点完成 15/13/2/0 天、握手失败、新旧指纹不一致和恢复场景测试。
+- [ ] 向测试告警接收端实际发送一次 warning、一次 critical 和一次恢复通知，并验证 24 小时去重；不能只检查脚本退出码或 stdout。
 - [ ] 在目标部署环境设置 `TLS_SOURCE=letsencrypt`。
 - [ ] 清理远端旧 `/opt/apms/upload/ssl/` 暂存证书，避免下次部署误装。
 - [ ] 做一次不更新业务产物的部署配置演练，确认 Nginx 配置发布后 ACME location 仍在、证书未被旧文件覆盖。
 
 ### 阶段 F：验收与记录
 
-- [ ] 用浏览器和 `openssl s_client` 验证证书 issuer、SAN、有效期和证书链。
+- [ ] 用浏览器和 `openssl s_client` 验证证书 issuer、SAN、有效期和证书链；将各域名线上证书序列号/公钥指纹与 `/etc/nginx/ssl/<cert-name>/fullchain.pem` 比对，确认 Nginx 实际加载的是目标文件，而不只是磁盘文件已更新。
 - [ ] 验证 `https://aoti.apms.top`、`https://www.apms.top`、`https://apms.top` 的登录页、静态资源和 `/prod-api/` 请求正常。
 - [ ] 若启用 `www.aoti.apms.top`，验证其 DNS、证书和跳转。
 - [ ] 验证 HTTP ACME 路径返回 200，其他 HTTP 路径仍按原规则跳转。
-- [ ] 记录实际执行时间、cert-name、证书有效期、Certbot 版本、dry-run 结果和备份位置；不得记录私钥、Account Key 或 AccessKey。
+- [ ] 记录实际执行时间、cert-name、证书有效期、Certbot 版本、`--dry-run --run-deploy-hooks` 结果、钩子日志位置/关键成功行、每日巡检与告警测试结果、线上证书核对结果和备份位置；不得记录私钥、Account Key、AccessKey、Webhook 或告警凭据。
 - [ ] 将本文实现状态按证据更新为“代码已实现 / 已验证 / 已部署”，不得仅凭仓库修改写成生产已生效。
 
 ## 6. 回滚方案
@@ -215,12 +283,17 @@ systemctl list-timers | grep -i certbot
 4. 执行 `sudo nginx -t`，成功后 `sudo systemctl reload nginx`；
 5. 若 reload 时 Nginx 未运行，先检查服务状态并启动 Nginx，不能用 reload 代替启动。
 
-### 6.3 自动续签钩子失败
+### 6.3 自动续签成功但部署失败
 
-- 不删除 `/etc/letsencrypt/live/` 中已有证书；
-- 保留当前 APMS 证书，先排查同步、权限或 `nginx -t` 错误；
-- 必要时临时禁用 deploy-hook，避免每次续签重复 reload 失败；
-- 证书到期前仍可手工同步并 reload。
+此场景不能等待 Certbot 下一次续签：Certbot 已持有新证书，后续定时任务可能认为尚未到期而不再执行 deploy-hook。
+
+1. 不删除 `/etc/letsencrypt/live/` 中已续期的新证书；
+2. 若原子替换前的校验失败，生产证书文件应保持原样；若替换后校验/reload 失败，钩子自动恢复上一版完整证书和私钥；
+3. 查看 `/var/log/apms-certbot-deploy.log` 与 Certbot 日志，定位同步、权限、`nginx -t` 或 reload 错误；
+4. 立即处理告警，手工执行同目录原子同步、`nginx -t` 和 `systemctl reload nginx`，并核对线上指纹；
+5. 修复后可使用 `certbot renew --force-renewal` 配合 deploy-hook 做完整验证，但它会重复签发并受 CA 频率限制，**不是首选日常重试手段**；优先直接验证/修复部署脚本和同步过程；
+6. 即使暂时无法修复，每日线上巡检会在剩余 <14 天时主动 warning、<3 天时 critical；不得把“Certbot 已续期”视为线上已安全；
+7. 必要时临时禁用有故障的 deploy-hook，避免重复 reload，但不能同时关闭每日巡检和告警。
 
 ## 7. 风险与注意事项
 
@@ -234,7 +307,11 @@ systemctl list-timers | grep -i certbot
 | RSA 模数比较不适用于 ECDSA | 部署脚本误判公私钥不匹配 | 改为公钥指纹比较，或本轮继续 RSA |
 | 同时启用 timer 和 cron | 重复检查/续签、日志混乱 | 只保留一种调度方式 |
 | 前面存在 CDN/SLB | ECS 证书不是实际对外证书，HTTP 验证可能未回源 | 先确认接入层，再决定证书部署位置 |
-| 续签成功但 Nginx 未 reload | 磁盘已更新、内存仍用旧证书 | 使用 deploy-hook，并以线上 `notAfter` 和 dry-run 验证 |
+| 续签成功但 Nginx 未 reload | 磁盘已更新、内存仍用旧证书；Certbot 后续可能不再触发钩子，旧证书最终过期 | 原子替换 + 失败回滚；`--dry-run --run-deploy-hooks` 验证钩子；每日线上巡检对新旧指纹不一致和剩余 <14 天主动告警 |
+| 普通 `--dry-run` 未执行 deploy-hook | 模拟续签成功但同步/reload 脚本可能完全不可用，形成假验收 | 验收命令必须加 `--run-deploy-hooks`，且必须有钩子自身成功日志与 Nginx 线上证书证据 |
+| 钩子失败但 Certbot 退出码仍为 0 | 定时任务表面成功，故障无通知 | 钩子自身非零退出并主动告警；每日巡检独立探测线上证书，不依赖 Certbot 退出码 |
+| 依赖 CA 到期提醒邮件 | 2025-06-04 后已无此服务，可能漏报 | 使用自建每日巡检和运维群/邮箱告警；注册邮箱不能作为监控手段 |
+| 同步中途失败造成证书/私钥半更新 | Nginx 配置校验或 TLS 握手失败 | 先完整校验，再同目录临时文件 + `mv` 原子替换；保留上一版并支持自动回滚 |
 
 ## 8. 完成定义
 
@@ -243,7 +320,9 @@ systemctl list-timers | grep -i certbot
 - 线上证书由 Let’s Encrypt 签发，SAN 与确认的域名集合一致；
 - HTTPS 页面、静态资源和 API 正常；
 - HTTP-01 测试路径与原跳转行为均符合预期；
-- `certbot renew --dry-run` 成功，续签后同步与 reload 钩子有明确成功证据；
+- `certbot renew --dry-run --run-deploy-hooks` 成功；每个 cert-name 的 deploy-hook 均有本次执行的成功日志，目标证书同步一致、`nginx -t` 与 reload 成功，且 Nginx 对外提供的证书与目标文件一致；仅有 Certbot dry-run 成功不算通过；
+- 每日线上巡检已启用并实际执行；15/13/2/0 天阈值、握手失败、新旧证书不一致、去重和恢复测试有证据，测试告警已实际送达接收端；剩余 <14 天能主动 warning，钩子失败/线上旧证书场景能被独立发现；
+- deploy-hook 已验证原子替换和失败保留/恢复上一版，不会留下半套证书/私钥；
 - 下一次 APMS 配置发布不会恢复旧阿里云证书，也不会删除 ACME location；
 - 备份位置和回滚步骤已记录；
 - 文档状态、INDEX 和实际执行记录一致。
@@ -251,5 +330,7 @@ systemctl list-timers | grep -i certbot
 ## 9. 参考资料
 
 - Certbot 官方用户指南：Webroot、证书管理、Renewing certificates：<https://eff-certbot.readthedocs.io/en/stable/using.html>
+- Certbot 5.12.1 命令行文档（`renew` / `--run-deploy-hooks` 及 hooks 失败语义）：<https://eff-certbot.readthedocs.io/en/stable/man/certbot.html>
 - Let’s Encrypt 工作原理与 HTTP-01 挑战：<https://letsencrypt.org/how-it-works/>
+- Let’s Encrypt：Expiration Notification Service Has Ended（2025-06-04 停止到期提醒邮件）：<https://letsencrypt.org/2025/06/26/expiration-notification-service-has-ended/>
 - 仓库部署入口：`deploy/build.sh`、`deploy/deploy.sh`、`deploy/apms-nginx.conf`
