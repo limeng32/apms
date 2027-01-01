@@ -1,0 +1,15 @@
+[Unit]
+Description=APMS daily public HTTPS certificate expiry check
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/apms-check-tls-expiry.sh
+# 证书问题由脚本主动告警；非零状态用于 journal 识别，不触发 systemd 重启循环。
+Restart=no
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/log /var/lib/apms-tls-check

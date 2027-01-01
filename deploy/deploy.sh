@@ -43,12 +43,14 @@ SKIP_PATCH=0
 SKIP_CACHE=0
 TARGET_VERSION=""
 CLI_EDITION=""    # 命令行 --edition（解析早于 env.conf source；最终值在 source 后裁定）
+CLI_TLS_SOURCE="" # 命令行 --tls-source（build.sh 显式覆盖，避免 sudo 不透传环境变量）
 while [[ ${#} -gt 0 ]]; do
     case "${1}" in
         --skip-patch) SKIP_PATCH=1; shift ;;
         --skip-cache) SKIP_CACHE=1; shift ;;
         --version) TARGET_VERSION="${2}"; shift 2 ;;
         --edition) CLI_EDITION="${2}"; shift 2 ;;
+        --tls-source) CLI_TLS_SOURCE="${2}"; shift 2 ;;
         --help|-h)   sed -n '2,35p' "${0}"; exit 0 ;;
         *)           err "未知参数: ${1}" ;;
     esac
@@ -74,6 +76,12 @@ REDIS_DB="${REDIS_DB:-0}"
 BINDIR="${BINDIR:-/opt/apms}"
 # 外网验证/结尾汇总用的公网入口；env.conf 可覆盖。必须给默认值，否则 set -u 下第 574 行会 unbound
 PUBLIC_HOST="${PUBLIC_HOST:-39.97.246.69}"
+# 证书来源：命令行 > env.conf > manual；letsencrypt 时禁止发版覆盖 Certbot 证书。
+TLS_SOURCE="${CLI_TLS_SOURCE:-${TLS_SOURCE:-manual}}"
+case "${TLS_SOURCE}" in
+    manual|letsencrypt) ;;
+    *) err "env.conf 非法 TLS_SOURCE=${TLS_SOURCE}（只允许 manual|letsencrypt）" ;;
+esac
 
 # 这些变量必须在 env.conf 里显式配置，缺失 → hard fail
 [ -n "${DB_NAME}" ] || err "env.conf 缺失 DB_NAME，拒绝部署（禁止 fallback）"
@@ -971,7 +979,14 @@ SSL_TARGET_ROOT="/etc/nginx/ssl"
 # 每个暂存子目录名 = 证书主域名，目录内必须含 fullchain.pem + privkey.pem。
 # build.sh 从 gitignore 的 .trae/CA/ 上传；暂存区为空则保留服务器现有证书（常规发版）。
 SSL_STAGE_FOUND=0
-if [ -d "${SSL_STAGE_ROOT}" ]; then
+if [ "${TLS_SOURCE}" = "letsencrypt" ]; then
+    if [ -d "${SSL_STAGE_ROOT}" ]; then
+        sudo mkdir -p "${BKDIR}/upload-ssl"
+        sudo mv "${SSL_STAGE_ROOT}" "${BKDIR}/upload-ssl/ssl"
+        log "  TLS_SOURCE=letsencrypt：旧 upload/ssl 已移出暂存区并备份到 ${BKDIR}/upload-ssl/ssl"
+    fi
+    info "  TLS_SOURCE=letsencrypt：保留 /etc/nginx/ssl 现有证书，由 Certbot deploy-hook 同步"
+elif [ -d "${SSL_STAGE_ROOT}" ]; then
     for stage_dir in "${SSL_STAGE_ROOT}"/*/; do
         [ -d "${stage_dir}" ] || continue
         SSL_DOMAIN="$(basename "${stage_dir}")"
@@ -983,11 +998,16 @@ if [ -d "${SSL_STAGE_ROOT}" ]; then
         SSL_STAGE_FOUND=1
 
         log "  安装 TLS 证书 ${SSL_DOMAIN} → ${SSL_TARGET}"
-        # 公私钥必须配对：modulus 不一致直接终止，绝不让 nginx 加载错配证书
-        CERT_MOD=$(openssl x509 -noout -modulus -in "${STAGE_CERT}" | md5sum | awk '{print $1}')
-        KEY_MOD=$(openssl rsa -noout -modulus -in "${STAGE_KEY}" 2>/dev/null | md5sum | awk '{print $1}')
-        [ -n "${CERT_MOD}" ] && [ "${CERT_MOD}" = "${KEY_MOD}" ] \
-            || err "${SSL_DOMAIN} 证书与私钥 modulus 不匹配（cert=${CERT_MOD:-空} key=${KEY_MOD:-空}），终止部署（未改动现网证书）"
+        # 公私钥必须配对：比较 SubjectPublicKeyInfo 的 SHA-256 指纹，兼容 RSA/ECDSA。
+        # 不使用 openssl rsa -modulus，避免 Let's Encrypt ECDSA 证书被误判。
+        SHA256_CMD="sha256sum"
+        command -v sha256sum >/dev/null 2>&1 || SHA256_CMD="shasum -a 256"
+        CERT_PUB_FP=$(openssl x509 -in "${STAGE_CERT}" -noout -pubkey 2>/dev/null \
+            | openssl pkey -pubin -outform DER 2>/dev/null | ${SHA256_CMD} | awk '{print $1}')
+        KEY_PUB_FP=$(openssl pkey -in "${STAGE_KEY}" -pubout -outform DER 2>/dev/null \
+            | ${SHA256_CMD} | awk '{print $1}')
+        [ -n "${CERT_PUB_FP}" ] && [ "${CERT_PUB_FP}" = "${KEY_PUB_FP}" ] \
+            || err "${SSL_DOMAIN} 证书与私钥公钥不匹配，终止部署（未改动现网证书）"
 
         # 到期预警（不阻断：30 天内到期提示续签，已过期更要提示）
         CERT_END=$(openssl x509 -noout -enddate -in "${STAGE_CERT}" | cut -d= -f2)

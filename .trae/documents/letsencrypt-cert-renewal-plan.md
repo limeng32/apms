@@ -1,11 +1,11 @@
 # Let’s Encrypt 证书替换与自动续签方案
 
 > 文档类别：实施方案
-> 决策状态：草案（域名范围、注册邮箱/告警接收方式和接入层待确认）
-> 实现状态：未开始
+> 决策状态：域名范围已确认（仅 `apms.top`、`www.apms.top`、`aoti.apms.top`）；告警接收方式和接入层待确认
+> 实现状态：**脚本与配置已开发，本地 23 项 TLS + 7 项 Nginx 测试通过；未在服务器安装/签发/切换，未做真实 Certbot 与线上告警验收**
 > 适用范围：正式 ECS `39.97.246.69` 上的 Nginx；不涉及本机 UAT、M4 助手或应用业务代码
 > 依据：2027-01-01 对仓库部署脚本与公网 DNS/HTTP 的只读检查；Certbot 官方 webroot/renew 文档
-> 操作边界：本文是实施规划，不构成直接操作服务器、修改 DNS 或部署生产的授权；执行前仍需用户确认目标环境与时间窗口
+> 操作边界：已获方案开发授权，但未获生产 SSH/DNS/签发操作授权；生产执行仍需用户确认目标环境、告警通道与时间窗口，不以 root 身份直接登录生产
 
 ## 1. 目标与非目标
 
@@ -31,10 +31,19 @@
 
 仓库当前 Nginx 配置见 `deploy/apms-nginx.conf`：
 
-| cert-name / 目录 | Nginx `server_name` | 证书路径 |
+| cert-name / 目录 | 用途与最终 Nginx `server_name` | 证书路径 |
 |---|---|---|
-| `aoti.apms.top` | `aoti.apms.top`、`www.aoti.apms.top` | `/etc/nginx/ssl/aoti.apms.top/fullchain.pem`、`privkey.pem` |
-| `www.apms.top` | `www.apms.top`、`apms.top` | `/etc/nginx/ssl/www.apms.top/fullchain.pem`、`privkey.pem` |
+| `aoti.apms.top`（证书 B） | 奥体业务系统；仅 `aoti.apms.top` | `/etc/nginx/ssl/aoti.apms.top/fullchain.pem`、`privkey.pem` |
+| `www.apms.top`（证书 A） | 产品官网；`www.apms.top`、`apms.top` | `/etc/nginx/ssl/www.apms.top/fullchain.pem`、`privkey.pem` |
+
+域名决策（2027-01-01 用户确认）：
+
+| 域名 | 用途 | DNS | 证书 |
+|---|---|---|---|
+| `apms.top` | 产品官网 | 保留 | 证书 A |
+| `www.apms.top` | 产品官网 | 保留 | 证书 A |
+| `aoti.apms.top` | 奥体业务系统 | 保留 | 证书 B |
+| `www.aoti.apms.top` | 无实际需求 | **不添加** | **不申请** |
 
 现有 80 端口行为：
 
@@ -54,7 +63,7 @@
 结论：
 
 - `aoti.apms.top`、`apms.top`、`www.apms.top` 具备指向当前 ECS 的 DNS 条件，但必须先开放 HTTP-01 验证路径。
-- `www.aoti.apms.top` 是当前阻塞项：要么先补 DNS A 记录，要么从首张证书的本轮 SAN 中移除。
+- `www.aoti.apms.top` 曾是待确认项；现已明确**不添加 DNS、不申请证书、不配置 server_name**，不再阻塞签发。
 - 上述检查不能证明阿里云安全组、本机防火墙和 Nginx 对所有来源均放行；正式申请前仍需从公网验证 80 端口和测试文件。
 
 ### 2.3 现有发版链路会覆盖证书
@@ -74,18 +83,21 @@
 
 另外，`deploy.sh` 当前用 `openssl rsa -noout -modulus` 比较证书和私钥，只适用于 RSA。若改用 ECDSA，该检查会误报不匹配；实施时应改为比较证书与私钥的公钥指纹，或本轮明确继续使用 RSA。
 
-## 3. 待用户确认的决策
+## 3. 已确认决策与剩余生产前置
 
-开始生产操作前必须确认：
+### 3.1 域名（已确认）
 
-1. **`www.aoti.apms.top` 是否保留**
-   - 保留：先添加指向 `39.97.246.69` 的 A 记录，并验证公网解析；
-   - 暂不保留：`aoti.apms.top` 证书只包含裸域，现有 Nginx server_name 可暂时保留 www，但 www 在 DNS 恢复前仍无法访问。
-2. **ACME 注册邮箱与告警接收方式**
+- 证书 A：`apms.top`、`www.apms.top`；
+- 证书 B：`aoti.apms.top`；
+- `www.aoti.apms.top` 不添加 DNS、不申请、不配置。
+
+### 3.2 仍需确认
+
+1. **ACME 注册邮箱与告警接收方式**
    - Let’s Encrypt 已于 **2025-06-04** 停止证书到期提醒邮件服务，并删除 ACME 账户关联邮箱；注册邮箱**不能**用于到期告警，仅可按 Certbot 要求作为账户标识，或选择不提供。
    - 必须另行确定自建告警接收方式：优先复用现有运维群机器人 Webhook，或发送到指定运维邮箱（若服务器已有可靠邮件发送能力）。只写本地日志不算“主动告警”。
-3. **接入层**：确认域名是否直接解析到本 ECS，前面没有 CDN、SLB、WAF 或其他代理。若存在，需要额外在对应平台配置证书和 HTTP-01 回源规则；每日检查也应探测用户实际访问的接入层域名。
-4. **密钥类型**：推荐 ECDSA；若希望尽量少改现有部署检查，也可先使用 RSA，再单独优化公钥匹配逻辑。
+2. **接入层**：确认三个域名是否直接解析到本 ECS，前面没有 CDN、SLB、WAF 或其他代理。若存在，需要额外在对应平台配置证书和 HTTP-01 回源规则；每日检查也应探测用户实际访问的接入层域名。
+3. **密钥类型**：推荐 ECDSA；现有部署检查已兼容 RSA/ECDSA，可在首次签发时确定。
 
 ## 4. 推荐技术方案
 
@@ -93,8 +105,8 @@
 
 为两个 cert-name 分别申请：
 
-- `aoti.apms.top`：至少包含 `aoti.apms.top`，是否加入 `www.aoti.apms.top` 由第 3 节决定；
-- `www.apms.top`：包含 `www.apms.top` 和 `apms.top`。
+- `aoti.apms.top`（证书 B）：仅包含 `aoti.apms.top`；
+- `www.apms.top`（证书 A）：包含 `www.apms.top` 和 `apms.top`。
 
 验证目录统一为：
 
@@ -172,7 +184,7 @@ echo | openssl s_client -connect "<域名>:443" -servername "<域名>" 2>/dev/nu
 #### 探测对象
 
 - 直接对用户实际访问的每个域名执行 TLS 握手并读取**线上叶子证书**，而不是只检查 `/etc/letsencrypt/live/` 或 `/etc/nginx/ssl/` 文件；
-- 默认检查 `aoti.apms.top`、`www.apms.top`、`apms.top`；`www.aoti.apms.top` 仅在 DNS 已启用并纳入证书后加入；
+- 默认检查 `aoti.apms.top`、`www.apms.top`、`apms.top`；不检查 `www.aoti.apms.top`；
 - 若前面有 CDN/SLB，探测公网域名即可覆盖用户真实证书，同时明确此时 ECS 文件指纹不能代表线上证书；
 - 每个域名记录：探测时间、是否成功、issuer、SAN、notAfter、剩余天数、证书序列号/SHA-256 指纹。
 
@@ -205,19 +217,38 @@ echo | openssl s_client -connect "<域名>:443" -servername "<域名>" 2>/dev/nu
 
 ## 5. 实施任务与顺序
 
-### 阶段 A：本地脚本与配置改造
+### 阶段 A：本地脚本与配置改造（已完成）
 
-- [ ] 修改 `deploy/apms-nginx.conf`：在两个正式域名的 80 server 中增加 `location ^~ /.well-known/acme-challenge/`，将原 301 跳转放入 `location /`，保持其他路径跳转语义不变。
-- [ ] 确认 ACME location 不被静态资源正则或其他 location 抢占；`root`、`try_files` 和默认 `text/plain` 行为正确。
-- [ ] 为 `build.sh` / `deploy.sh` 增加显式 `TLS_SOURCE=manual|letsencrypt`：
+- [x] 修改 `deploy/apms-nginx.conf`：在两个正式域名的 80 server 中增加 `location ^~ /.well-known/acme-challenge/`，将原 301 跳转放入 `location /`，保持其他路径跳转语义不变。
+- [x] 确认 ACME location 不被静态资源正则或其他 location 抢占；`root`、`try_files` 和默认 `text/plain` 行为正确。
+- [x] 为 `build.sh` / `deploy.sh` 增加显式 `TLS_SOURCE=manual|letsencrypt`：
   - 默认 `manual`，保持旧机器和既有流程兼容；
-  - 目标服务器使用 `letsencrypt` 时，`build.sh` 跳过 `.trae/CA` 上传；
-  - `deploy.sh` 忽略并清理旧 `upload/ssl` 暂存目录，不覆盖 `/etc/nginx/ssl` 中由 Certbot 钩子维护的文件。
-- [ ] 将证书/私钥匹配检查改为兼容 RSA 与 ECDSA 的公钥指纹比较。
-- [ ] 编写 deploy-hook：先校验完整新证书/私钥，再通过同目录临时文件 + `mv` 原子替换；失败保留/恢复上一版，非零退出、写日志并触发告警。
-- [ ] 编写每日线上巡检脚本：TLS 握手读取实际证书、14 天 warning / 3 天 critical、续签后线上旧证书不一致检测、去重与恢复通知；告警凭据不入库。
-- [ ] 所有 shell 变量使用 `${name}`，避免 `set -u` 与中文相邻导致 unbound variable；执行 `bash -n deploy/build.sh deploy/deploy.sh` 及新增脚本的语法检查。
-- [ ] 本地检查 Nginx 配置 diff，确认除 ACME 验证和必要注释外，不改变业务路由。
+  - 目标服务器使用 `letsencrypt` 时，`build.sh` 跳过 `.trae/CA` 上传；读取远端配置失败时中止，避免误回退 manual；
+  - `deploy.sh` 将旧 `upload/ssl` 移到本次备份目录，不覆盖 `/etc/nginx/ssl` 中由 Certbot 钩子维护的文件。
+- [x] 将证书/私钥匹配检查改为兼容 RSA 与 ECDSA 的公钥指纹比较。
+- [x] 编写 deploy-hook：先校验完整新证书/私钥，再通过同目录临时文件 + `mv` 原子替换；失败保留/恢复上一版，非零退出、写日志并触发告警。
+- [x] 编写每日线上巡检脚本：TLS 握手读取实际证书、14 天 warning / 3 天 critical、续签后线上旧证书不一致检测、按证书指纹去重与恢复通知；告警凭据不入库。
+- [x] 所有 shell 变量使用 `${name}`，执行 `bash -n`（含 macOS bash 3.2）语法检查。
+- [x] 本地 Nginx 完整配置 `nginx -t` 通过，并用临时端口验证 ACME 200、缺失 token 404、原有 301 与 Host 保留。
+
+本地回归命令：
+
+```bash
+bash .trae/demo-tests/tls-scripts.test.sh   # 23 passed
+bash .trae/demo-tests/tls-nginx.test.sh     # 7 passed；无 nginx 时 SKIP
+```
+
+已新增/修改的运行文件：
+
+| 文件 | 用途 |
+|---|---|
+| `deploy/setup-letsencrypt.sh` | 首次 HTTP 预检、可选 staging/正式签发；无参数只预检 |
+| `deploy/install-tls-monitor.sh` | 安装 hook、巡检、systemd timer 和配置模板，不覆盖已有告警配置 |
+| `deploy/certbot-deploy-hook.sh` | 原子同步、备份、`nginx -t`、reload、失败回滚与告警 |
+| `deploy/check-tls-expiry.sh` | 每日线上 TLS 证书巡检 |
+| `deploy/tls-alert.sh` | generic / 钉钉 / 企业微信 Webhook 发送公共库 |
+| `deploy/tls-check.service`、`deploy/tls-check.timer` | 每日 03:17（随机延迟 15 分钟）执行巡检 |
+| `deploy/tls-alert.conf.example`、`deploy/tls-check.conf.example` | root-only 配置模板，不含真实凭据 |
 
 ### 阶段 B：服务器备份与预检
 
@@ -238,7 +269,7 @@ echo | openssl s_client -connect "<域名>:443" -servername "<域名>" 2>/dev/nu
 ### 阶段 D：staging 验证与正式签发
 
 - [ ] 首次签发前，先对完整域名集合执行 Let’s Encrypt staging 或 dry-run 验证，避免频繁失败触发正式限额；此阶段尚未安装生产 deploy-hook，不把该结果计为自动续签验收。
-- [ ] staging 成功后正式申请两张证书；`www.aoti.apms.top` 仅在 DNS 已就绪时加入。
+- [ ] staging 成功后正式申请两张证书：证书 B 仅 `aoti.apms.top`，证书 A 为 `www.apms.top` + `apms.top`；不申请 `www.aoti.apms.top`。
 - [ ] 不删除或覆盖旧阿里云证书备份。
 - [ ] 将新证书同步到 APMS 路径，保持 `fullchain.pem=644`、`privkey.pem=600`、目录权限符合最小暴露原则。
 - [ ] 执行 `sudo nginx -t && sudo systemctl reload nginx`。
@@ -260,10 +291,19 @@ echo | openssl s_client -connect "<域名>:443" -servername "<域名>" 2>/dev/nu
 
 - [ ] 用浏览器和 `openssl s_client` 验证证书 issuer、SAN、有效期和证书链；将各域名线上证书序列号/公钥指纹与 `/etc/nginx/ssl/<cert-name>/fullchain.pem` 比对，确认 Nginx 实际加载的是目标文件，而不只是磁盘文件已更新。
 - [ ] 验证 `https://aoti.apms.top`、`https://www.apms.top`、`https://apms.top` 的登录页、静态资源和 `/prod-api/` 请求正常。
-- [ ] 若启用 `www.aoti.apms.top`，验证其 DNS、证书和跳转。
+- [ ] 确认 `www.aoti.apms.top` 未配置 DNS、未进入任何证书 SAN，也不再出现在 Nginx `server_name` 或巡检目标中；不对其做可访问性验收。
 - [ ] 验证 HTTP ACME 路径返回 200，其他 HTTP 路径仍按原规则跳转。
 - [ ] 记录实际执行时间、cert-name、证书有效期、Certbot 版本、`--dry-run --run-deploy-hooks` 结果、钩子日志位置/关键成功行、每日巡检与告警测试结果、线上证书核对结果和备份位置；不得记录私钥、Account Key、AccessKey、Webhook 或告警凭据。
 - [ ] 将本文实现状态按证据更新为“代码已实现 / 已验证 / 已部署”，不得仅凭仓库修改写成生产已生效。
+
+### 生产执行顺序（尚未执行）
+
+1. 由具备 sudo 的部署账户完成阶段 B 备份、Certbot 安装与版本确认。
+2. 发布 Nginx ACME 配置；先运行 `sudo bash deploy/setup-letsencrypt.sh` 做无签发预检。
+3. 按已确认域名集合执行：先 `--issue --staging`，再 `--issue` 正式签发；`AOTI_DOMAINS` 保持仅 `aoti.apms.top`，不要加入 `www.aoti`。
+4. 运行 `sudo bash deploy/install-tls-monitor.sh`，编辑 `/etc/apms/tls-alert.conf` 填写实际 Webhook；按阶段 E 完成真实 dry-run hook、告警送达和线上指纹验收。
+5. 确认稳定后，在 `/etc/apms/env.conf` 设置 `TLS_SOURCE="letsencrypt"`；下次 `build.sh` 会读取该值并跳过 CA 上传。不要提前设置，否则首次手工证书切换仍需另行执行。
+6. 做一次部署配置演练并完成阶段 F；生产状态只能依据真实命令和线上证据更新。
 
 ## 6. 回滚方案
 
@@ -299,7 +339,7 @@ echo | openssl s_client -connect "<域名>:443" -servername "<域名>" 2>/dev/nu
 
 | 风险 | 影响 | 控制措施 |
 |---|---|---|
-| `www.aoti` 无 DNS | 整张包含该 SAN 的证书签发失败 | 先补 DNS，或从本轮域名集合移除 |
+| 误把 `www.aoti` 加入 SAN 或巡检 | 该域名无 DNS，会导致签发/巡检失败 | 已明确不添加 DNS、不申请、不配置；保持 `AOTI_DOMAINS=aoti.apms.top`，发布后核对 SAN 与巡检目标 |
 | 80 端口全站 301 | HTTP-01 校验失败 | ACME location 优先，公网测试文件必须 200 |
 | 安全组/防火墙未放行 80 | 校验超时 | 申请前从外网验证，不只在服务器 curl localhost |
 | 发版上传旧证书 | 新证书被覆盖、浏览器再次显示旧签发者 | `TLS_SOURCE=letsencrypt` + 清理 upload/ssl + 部署脚本守卫 |

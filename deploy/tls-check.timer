@@ -1,0 +1,11 @@
+[Unit]
+Description=Run APMS HTTPS certificate check daily
+
+[Timer]
+OnCalendar=*-*-* 03:17:00
+RandomizedDelaySec=900
+Persistent=true
+Unit=apms-tls-check.service
+
+[Install]
+WantedBy=timers.target

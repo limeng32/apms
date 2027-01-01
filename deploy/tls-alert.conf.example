@@ -1,0 +1,5 @@
+# /etc/apms/tls-alert.conf — root:root 600，禁止提交真实 Webhook 到 Git。
+# generic：发送 {level,title,message,host}；dingtalk/wecom：发送 text 消息。
+TLS_ALERT_FORMAT="generic"
+TLS_ALERT_WEBHOOK=""
+TLS_LOG_FILE="/var/log/apms-tls-alert.log"

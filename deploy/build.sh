@@ -330,13 +330,38 @@ done
 #   - pem/key 都缺：仅告警跳过，服务器已有证书时常规发版不受影响；新机器首装会在远端
 #     deploy.sh 的 nginx -t 处明确失败
 #   - 只缺一个：残缺状态直接中止，杜绝半套证书上线
-# 续签流程：替换本地 pem/key → 正常跑 build.sh，远端自动校验 modulus 并安装 reload。
+# manual 续签流程：替换本地 pem/key → 正常跑 build.sh，远端校验公私钥匹配并安装 reload。
 # 新增域名：在数组里加一行，并在 apms-nginx.conf 增加引用该证书的 server 块。
+# TLS_SOURCE 以远端 /etc/apms/env.conf 为持久配置；本机同名环境变量仅用于显式覆盖。
+# manual（默认）：保持原有本地 .trae/CA 上传流程；
+# letsencrypt：由服务器 Certbot deploy-hook 维护 /etc/nginx/ssl，禁止本地上传旧证书覆盖。
+TLS_SOURCE="${TLS_SOURCE:-}"
+if [ -z "${TLS_SOURCE}" ]; then
+    # 文件缺失/加载失败/SSH 失败必须中止：若误回退 manual，可能上传旧证书并覆盖自动续签结果。
+    if ! TLS_SOURCE="$(ssh "${SSH_OPTS[@]+"${SSH_OPTS[@]}"}" "${REMOTE_USER}@${REMOTE_HOST}" \
+        "if [ ! -f /etc/apms/env.conf ]; then exit 85; fi; . /etc/apms/env.conf >/dev/null 2>&1 || exit 86; printf '%s' \"\${TLS_SOURCE:-manual}\"" \
+        2>/dev/null)"; then
+        err "无法读取或加载远端 /etc/apms/env.conf；拒绝继续，避免误上传旧证书（如确认要手工证书，可显式 TLS_SOURCE=manual）"
+    fi
+    [ -n "${TLS_SOURCE}" ] || err "远端 TLS_SOURCE 为空；拒绝继续（可显式 TLS_SOURCE=manual 或 letsencrypt）"
+fi
+case "${TLS_SOURCE}" in
+    manual|letsencrypt) ;;
+    *) err "非法 TLS_SOURCE=${TLS_SOURCE}（只允许 manual|letsencrypt）" ;;
+esac
+log "TLS 证书来源：${TLS_SOURCE}"
+
 SSL_CERT_SPECS=(
     "aoti.apms.top|${PROJECT_ROOT}/.trae/CA/aoti/aoti.apms.top.pem|${PROJECT_ROOT}/.trae/CA/aoti/aoti.apms.top.key"
     "www.apms.top|${PROJECT_ROOT}/.trae/CA/www/www.apms.top.pem|${PROJECT_ROOT}/.trae/CA/www/www.apms.top.key"
 )
+if [ "${TLS_SOURCE}" = "letsencrypt" ]; then
+    log "  跳过 .trae/CA 上传：证书由服务器 Certbot 自动续签和部署"
+fi
 for spec in "${SSL_CERT_SPECS[@]}"; do
+    if [ "${TLS_SOURCE}" = "letsencrypt" ]; then
+        continue
+    fi
     SSL_DOMAIN="${spec%%|*}"
     REST="${spec#*|}"
     SSL_LOCAL_PEM="${REST%%|*}"
@@ -402,7 +427,7 @@ REMOTE_SUDO=""
 
 # Edition 必须显式透传：否则远端可能按 env.conf 的旧线别启动，与本次构建的 dist 错配
 ssh "${SSH_OPTS[@]+"${SSH_OPTS[@]}"}" "${REMOTE_USER}@${REMOTE_HOST}" \
-    "${REMOTE_SUDO} bash ${REMOTE_DIR}/deploy.sh --version ${VERSION} --edition ${EDITION} ${DEPLOY_SKIP_ARGS}"
+    "${REMOTE_SUDO} bash ${REMOTE_DIR}/deploy.sh --version ${VERSION} --edition ${EDITION} --tls-source ${TLS_SOURCE} ${DEPLOY_SKIP_ARGS}"
 
 echo ""
 log "=========================================="
