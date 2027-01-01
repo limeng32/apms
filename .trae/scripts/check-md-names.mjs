@@ -39,6 +39,10 @@ function allowed(file) {
   }
   if (parts.length === 1) return rootSpecial.has(name)
   if (parts[0] === 'documents') return parts.length === 2 && documentMd.test(name)
+  if (parts[0] === 'specs') {
+    return parts.length === 3 && kebabDir.test(parts[1])
+      && ['spec.md', 'tasks.md', 'review.md'].includes(name)
+  }
   if (parts[0] === 'knowledge') {
     return parts.length >= 2 && parts.slice(1, -1).every(part => kebabDir.test(part)) && kebabMd.test(name)
   }

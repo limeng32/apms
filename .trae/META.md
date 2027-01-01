@@ -120,6 +120,7 @@
 | `documents/` 专项设计 | `<topic>-design.md` / `<topic>-spec.md` | `dashboard-layout-design.md` |
 | `documents/` 维护与操作 | `<topic>-guide.md` | `demo-mode-guide.md` |
 | `documents/` 决策与历史 | `<topic>-decision.md` / `<topic>-record.md` | `permission-model-decision.md` |
+| `specs/<topic>/` | Spec Mode 固定工件 `spec.md`、`tasks.md`、`review.md`；`<topic>` 使用连字符 | `specs/m4-qwen-function-calling/spec.md` |
 | `knowledge/**/` 知识卡 | `<topic>.md`（分类由目录区分） | `product/athlete-profile.md` |
 | `skills/<skill-name>/` | 固定入口 **`SKILL.md`**，Skill 目录使用连字符 | `h5-pager-drawer-ux/SKILL.md` |
 | `skills/<skill-name>/references/` | `<topic>.md`，连字符分词 | `dialog-swipe-notes.md` |
