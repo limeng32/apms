@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # APMS 每日线上 HTTPS 证书巡检。
 # 直接 TLS 握手读取实际对外证书，不依赖 Certbot renew 的退出码。
-# 退出码：0=全部正常；1=存在证书/探测问题；2=自身配置或依赖错误；3=告警发送失败。
+# 退出码：0=全部正常；1=证书/探测问题；2=自身配置或依赖错误；
+#         3=已启用外部告警但发送失败（TLS_ALERT_ENABLED=0 时不会因未发送返回 3）。
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${0}")" && pwd)"
@@ -106,7 +107,8 @@ report_issue() {
     fi
     interval="${ALERT_WARNING_INTERVAL}"
     [ "${level}" = "critical" ] && interval="${ALERT_CRITICAL_INTERVAL}"
-    if [ "${last}" -gt 0 ] && [ $((now - last)) -lt "${interval}" ] \
+    if [ "${TLS_ALERT_ENABLED}" = "1" ] \
+        && [ "${last}" -gt 0 ] && [ $((now - last)) -lt "${interval}" ] \
         && [ "${old_fp}" = "${fingerprint}" ]; then
         return 0
     fi
@@ -114,6 +116,9 @@ report_issue() {
     rc="${?}"
     if [ "${rc}" -eq 0 ]; then
         printf '%s\n%s\n' "${now}" "${fingerprint}" > "${state}" 2>/dev/null || true
+    elif [ "${rc}" -eq 2 ]; then
+        # 主动关闭外发：不写“已通知”状态，也不算告警故障；下次启用可立即提醒。
+        rm -f "${state}" 2>/dev/null || true
     else
         ALERT_FAILURES=$((ALERT_FAILURES + 1))
     fi
@@ -224,7 +229,11 @@ ${TLS_CHECK_TARGETS}
 EOF
 
 if [ "${ISSUES}" -eq 0 ] && [ -n "${RECOVERED_DOMAINS}" ]; then
-    tls_alert_send info "HTTPS 证书巡检已恢复" "recovered:${RECOVERED_DOMAINS}" || ALERT_FAILURES=$((ALERT_FAILURES + 1))
+    tls_alert_send info "HTTPS 证书巡检已恢复" "recovered:${RECOVERED_DOMAINS}"
+    rc="${?}"
+    if [ "${rc}" -ne 0 ] && [ "${rc}" -ne 2 ]; then
+        ALERT_FAILURES=$((ALERT_FAILURES + 1))
+    fi
 fi
 
 if [ "${ALERT_FAILURES}" -gt 0 ]; then

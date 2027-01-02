@@ -10,6 +10,8 @@ if [ -z "${TLS_ALERT_LOADED:-}" ]; then
         # shellcheck disable=SC1090
         . "${TLS_ALERT_CONFIG}"
     fi
+    # 显式默认关闭：旧配置缺少该键时也不得意外请求外部 Webhook。
+    TLS_ALERT_ENABLED="${TLS_ALERT_ENABLED:-0}"
     TLS_ALERT_FORMAT="${TLS_ALERT_FORMAT:-generic}"
     TLS_LOG_FILE="${TLS_LOG_FILE:-/var/log/apms-tls-alert.log}"
 fi
@@ -34,13 +36,24 @@ tls_json_escape() {
 }
 
 # 用法: tls_alert_send <level> <title> <message>
-# 返回：0=已发送；1=发送失败；2=未配置主动告警通道。
+# 返回：0=已发送；1=已启用但配置/发送失败；2=主动关闭，未发送（不算发送故障）。
 tls_alert_send() {
     local level="${1:-error}" title="${2:-TLS alert}" message="${3:-}"
     local host payload content response_file curl_rc
+    case "${TLS_ALERT_ENABLED}" in
+        0)
+            tls_log "ALERT-DISABLED level=${level} title=${title}"
+            return 2
+            ;;
+        1) ;;
+        *)
+            tls_log "ALERT-CONFIG-INVALID reason=TLS_ALERT_ENABLED-must-be-0-or-1 title=${title}"
+            return 1
+            ;;
+    esac
     if [ -z "${TLS_ALERT_WEBHOOK:-}" ]; then
         tls_log "ALERT-NOT-CONFIGURED level=${level} title=${title}"
-        return 2
+        return 1
     fi
     if ! command -v curl >/dev/null 2>&1; then
         tls_log "ALERT-SEND-FAILED reason=curl-missing title=${title}"

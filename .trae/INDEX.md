@@ -43,7 +43,7 @@
 | [index_growth_plan](./documents/index_growth_plan.md) | **实施计划，需按目标分支重新核验完成度** |
 | [multi_entry_plan](./documents/multi_entry_plan.md) | **实施计划/入口决策记录**：业务站与展示站 |
 | [sms-auth-spec](./documents/sms-auth-spec.md) | **current spec**：短信与密码登录、同号多账号、三手机号管理和授权；已取代两份旧短信实施计划 |
-| [letsencrypt-cert-renewal-plan](./documents/letsencrypt-cert-renewal-plan.md) | **本地已开发 / 生产未实施（2027-01-01）**：Let’s Encrypt HTTP-01、原子部署+回滚、每日线上巡检（<14 天告警）、TLS_SOURCE 防发版覆盖；23 项 TLS + 7 项 Nginx 本地测试通过，待真实 Certbot/告警/线上验收；域名范围已确认，`www.aoti` 不加 DNS、不申请、不配置，告警通道/接入层待确认 |
+| [letsencrypt-cert-renewal-plan](./documents/letsencrypt-cert-renewal-plan.md) | **本地已开发 / 生产未实施（2027-01-02）**：Let’s Encrypt HTTP-01、原子部署+回滚、每日线上巡检（<14 天本地预警）、TLS_SOURCE 防发版覆盖；28 项 TLS + 7 项 Nginx 测试通过，待真实 Certbot/线上验收；域名与直连 ECS 架构已确认，`www.aoti` 不配置，外部告警暂缓（`TLS_ALERT_ENABLED=0`），无须额外云服务 |
 
 ## 记录、规范与实际部署
 

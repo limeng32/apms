@@ -1,6 +1,7 @@
 # /etc/apms/tls-check.conf — root:root 600。
 # 每行：连接主机|端口|SNI/告警域名|Certbot cert-name。
-# CDN/SLB 场景设置 TLS_COMPARE_LIVE=0，并在接入层核对证书。
+# 当前架构为直连 ECS（用户 → 公网 IP → Nginx），保持 TLS_COMPARE_LIVE=1。
+# 若以后接入 CDN/SLB，则设置 TLS_COMPARE_LIVE=0，并在接入层核对证书。
 TLS_CHECK_TARGETS="aoti.apms.top|443|aoti.apms.top|aoti.apms.top
 www.apms.top|443|www.apms.top|www.apms.top
 apms.top|443|apms.top|www.apms.top"

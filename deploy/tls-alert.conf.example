@@ -1,4 +1,7 @@
 # /etc/apms/tls-alert.conf — root:root 600，禁止提交真实 Webhook 到 Git。
+# 0（默认）：不发送外部通知，仅写本地日志；巡检/钩子保留原有退出码。
+# 1：启用 Webhook；此时必须填写 TLS_ALERT_WEBHOOK。
+TLS_ALERT_ENABLED="0"
 # generic：发送 {level,title,message,host}；dingtalk/wecom：发送 text 消息。
 TLS_ALERT_FORMAT="generic"
 TLS_ALERT_WEBHOOK=""

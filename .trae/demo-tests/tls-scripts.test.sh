@@ -136,9 +136,16 @@ CHECK_ROOT="${WORK}/check"
 mkdir -p "${CHECK_ROOT}/state" "${CHECK_ROOT}/live/example.com"
 WEBHOOK_LOG="${WORK}/webhooks.jsonl"
 cat > "${WORK}/webhook.conf" <<EOF
+TLS_ALERT_ENABLED="1"
 TLS_ALERT_FORMAT="generic"
 TLS_ALERT_WEBHOOK="http://127.0.0.1:18999/hook"
 TLS_LOG_FILE="${WORK}/alerts.log"
+EOF
+cat > "${WORK}/webhook-disabled.conf" <<EOF
+TLS_ALERT_ENABLED="0"
+TLS_ALERT_FORMAT="generic"
+TLS_ALERT_WEBHOOK="http://127.0.0.1:18999/hook"
+TLS_LOG_FILE="${WORK}/alerts-disabled.log"
 EOF
 python3 - <<PY >"${WORK}/http.log" 2>&1 &
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -156,8 +163,8 @@ trap 'kill "${HTTP_PID}" 2>/dev/null || true; if [ "${KEEP_WORK:-0}" != "1" ]; t
 sleep 0.5
 
 run_check() {
-  local port="${1}" verify="${2}" compare="${3}"
-  TLS_ALERT_CONFIG="${WORK}/webhook.conf" \
+  local port="${1}" verify="${2}" compare="${3}" alert_config="${4:-${WORK}/webhook.conf}"
+  TLS_ALERT_CONFIG="${alert_config}" \
   TLS_CHECK_CONFIG="/dev/null" \
   TLS_CHECK_STATE_ROOT="${CHECK_ROOT}/state" \
   TLS_CHECK_LOG="${CHECK_ROOT}/check.log" \
@@ -220,6 +227,34 @@ if run_check "${PORT}" 0 1 > "${CHECK_ROOT}/recover.out" 2>&1; then ok "check: r
 sleep 0.3
 assert_contains "${WEBHOOK_LOG}" "已恢复" "check: recovery webhook delivered"
 stop_tls_server "${PID}"
+
+# 显式关闭外发：异常仍返回 1，仅本地记录，不调用 Webhook、不写已通知状态。
+: > "${WEBHOOK_LOG}"
+start_tls_server "${WORK}/days13.crt" "${WORK}/days13.key" "${PORT}"; PID="${SERVER_PID}"
+if run_check "${PORT}" 0 0 "${WORK}/webhook-disabled.conf" > "${CHECK_ROOT}/disabled.out" 2>&1; then
+  bad "check: alert-disabled certificate issue should exit 1"
+else
+  assert_eq "${?}" "1" "check: alert-disabled preserves issue exit code"
+fi
+assert_contains "${CHECK_ROOT}/disabled.out" "ALERT-DISABLED" "check: alert-disabled writes local log"
+assert_eq "$(wc -l < "${WEBHOOK_LOG}" | tr -d ' ')" "0" "check: alert-disabled sends no webhook"
+if compgen -G "${CHECK_ROOT}/state/example.com.*.state" >/dev/null; then
+  bad "check: alert-disabled does not persist notified state"
+else
+  ok "check: alert-disabled leaves no notified state"
+fi
+stop_tls_server "${PID}"
+
+cat > "${WORK}/webhook-legacy.conf" <<EOF
+TLS_ALERT_FORMAT="generic"
+TLS_ALERT_WEBHOOK="http://127.0.0.1:18999/hook"
+TLS_LOG_FILE="${WORK}/alerts-legacy.log"
+EOF
+if TLS_ALERT_CONFIG="${WORK}/webhook-legacy.conf" bash -c '. "${1}"; tls_alert_send error legacy-default-test' _ "${REPO}/deploy/tls-alert.sh" > "${WORK}/legacy.out" 2>&1; then
+  bad "alert: legacy config without switch should not send"
+else
+  assert_eq "${?}" "2" "alert: missing TLS_ALERT_ENABLED defaults to disabled"
+fi
 
 kill "${HTTP_PID}" 2>/dev/null || true
 wait "${HTTP_PID}" 2>/dev/null || true

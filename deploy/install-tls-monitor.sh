@@ -25,11 +25,17 @@ install -m 700 "${SCRIPT_DIR}/tls-alert.sh" "${INSTALL_BIN}/tls-alert.sh"
 
 if [ ! -f "${APMS_ETC}/tls-alert.conf" ]; then
     install -m 600 "${SCRIPT_DIR}/tls-alert.conf.example" "${APMS_ETC}/tls-alert.conf"
-    echo "NOTICE: 已创建 ${APMS_ETC}/tls-alert.conf，请填写 TLS_ALERT_WEBHOOK；未配置时巡检会以退出码 3 暴露告警未送达。"
+    echo "NOTICE: 已创建 ${APMS_ETC}/tls-alert.conf；TLS_ALERT_ENABLED=0 仅记录本地日志。需要外部通知时改为 1 并填写 TLS_ALERT_WEBHOOK。"
+elif ! grep -q '^TLS_ALERT_ENABLED=' "${APMS_ETC}/tls-alert.conf"; then
+    # 旧配置不覆盖 Webhook；仅追加显式安全默认值，避免升级后意外外发。
+    printf '\n# 0=仅本地日志；1=启用下方 Webhook。\nTLS_ALERT_ENABLED="0"\n' \
+        >> "${APMS_ETC}/tls-alert.conf"
+    chmod 600 "${APMS_ETC}/tls-alert.conf"
+    echo "NOTICE: 已为现有 ${APMS_ETC}/tls-alert.conf 追加 TLS_ALERT_ENABLED=0，原配置未覆盖。"
 fi
 if [ ! -f "${APMS_ETC}/tls-check.conf" ]; then
     install -m 600 "${SCRIPT_DIR}/tls-check.conf.example" "${APMS_ETC}/tls-check.conf"
-    echo "NOTICE: 已创建 ${APMS_ETC}/tls-check.conf；如存在 CDN/SLB，请先调整 TLS_COMPARE_LIVE。"
+    echo "NOTICE: 已创建 ${APMS_ETC}/tls-check.conf；当前直连 ECS 架构保持 TLS_COMPARE_LIVE=1。若以后接入 CDN/SLB，再改为 0 并在接入层核对证书。"
 fi
 
 install -m 644 "${SCRIPT_DIR}/tls-check.service" "${SYSTEMD_DIR}/apms-tls-check.service"
@@ -38,7 +44,8 @@ systemctl daemon-reload
 systemctl enable --now apms-tls-check.timer
 
 echo "Installed. Next:"
-echo "  1) editor ${APMS_ETC}/tls-alert.conf"
-echo "  2) /usr/local/sbin/apms-check-tls-expiry.sh"
+echo "  1) 保持 TLS_ALERT_ENABLED=0 仅本地日志；需要通知时再改为 1 并配置 Webhook"
+echo "     editor ${APMS_ETC}/tls-alert.conf"
+echo "  2) /usr/local/sbin/apms-check-tls-expiry.sh; echo exit=\${?}  # 0=正常 1=证书异常 2=配置/依赖错误"
 echo "  3) certbot renew --dry-run --run-deploy-hooks"
 echo "  4) journalctl -u apms-tls-check.service -n 100 --no-pager"
